@@ -35,9 +35,11 @@ from app.services.games_service import (
 )
 from app.services.module_rounds_service import ensure_dino_accessories_seeded
 
+from app.core.config import get_runtime_storage_root
+
 router = APIRouter(prefix="/student/games", tags=["student-games"])
 
-_ACCESSORY_ASSETS_DIR = (Path(__file__).resolve().parents[3] / "storage" / "accessories").resolve()
+_ACCESSORY_ASSETS_DIR = (get_runtime_storage_root() / "storage" / "accessories").resolve()
 
 _SLOT_BY_CATEGORY: dict[str, str] = {
     "hat": "head_top",

@@ -5,8 +5,10 @@ import math
 import struct
 import wave
 
+from app.core.config import get_runtime_storage_root
+
 SAMPLE_RATE = 22050
-MELODY_STORAGE_DIR = (Path(__file__).resolve().parents[2] / "storage" / "fun_zone" / "melodies").resolve()
+MELODY_STORAGE_DIR = (get_runtime_storage_root() / "storage" / "fun_zone" / "melodies").resolve()
 
 NOTE_FREQ: dict[str, float] = {
     "R": 0.0,

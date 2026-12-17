@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.config import get_runtime_storage_root
 from app.core.security import require_student
 from app.db.session import get_db
 from app.models.fun_zone import (
@@ -60,7 +61,7 @@ from app.services.melody_generator import MELODY_STORAGE_DIR, ensure_rhyme_melod
 
 router = APIRouter(prefix="/student/fun-zone", tags=["student-fun-zone"])
 
-FUN_UPLOADS_DIR = (Path(__file__).resolve().parents[3] / "storage" / "fun_zone" / "uploads").resolve()
+FUN_UPLOADS_DIR = (get_runtime_storage_root() / "storage" / "fun_zone" / "uploads").resolve()
 
 
 def _student_ctx(student: dict[str, Any]) -> tuple[int, int]:

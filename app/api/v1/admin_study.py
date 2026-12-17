@@ -20,7 +20,7 @@ from fastapi import (
     UploadFile,
     status,
 )
-import fitz  # PyMuPDF
+import pymupdf as fitz
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session

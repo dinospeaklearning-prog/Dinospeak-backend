@@ -7,6 +7,7 @@ audio-driven talking/bouncing motion, animated backgrounds, and synchronized Web
 
 from __future__ import annotations
 
+from array import array
 from collections import deque
 import json
 import math
@@ -16,15 +17,14 @@ import tempfile
 import threading
 import wave
 
-import imageio_ffmpeg
-import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from app.core.config import get_runtime_storage_root
 from app.services.melody_generator import ensure_rhyme_melody_wav
 
 BASE_DIR = Path(__file__).resolve().parents[2]
 UI_ASSETS_DIR = BASE_DIR.parent / "packages" / "ui" / "src" / "assets"
-CARTOON_STORAGE_DIR = (BASE_DIR / "storage" / "fun_zone" / "cartoons").resolve()
+CARTOON_STORAGE_DIR = (get_runtime_storage_root() / "storage" / "fun_zone" / "cartoons").resolve()
 STORY_CARTOON_DIR = CARTOON_STORAGE_DIR / "stories"
 RHYME_CARTOON_DIR = CARTOON_STORAGE_DIR / "rhymes"
 
@@ -96,6 +96,11 @@ def _load_leo_sprite() -> Image.Image:
 
     im = Image.open(src_path).convert("RGBA")
     im.thumbnail((220, 220), Image.Resampling.LANCZOS)
+    try:
+        import numpy as np
+    except ImportError:
+        _CACHED_LEO_SPRITE = im
+        return im
     arr = np.array(im)
     h, w, _ = arr.shape
     near_white = (arr[:, :, 0] > 235) & (arr[:, :, 1] > 235) & (arr[:, :, 2] > 235)
@@ -184,13 +189,25 @@ def _synthesize_story_page_wavs(texts: list[str], tmp_dir: Path) -> list[tuple[P
         for idx, wp in enumerate(wav_paths):
             dur = max(4.2, len(texts[idx]) * 0.055)
             n = int(dur * AUDIO_RATE)
-            t = np.arange(n, dtype=np.float32) / AUDIO_RATE
-            tone = (0.14 * np.sin(2 * np.pi * 440.0 * t) * np.exp(-1.5 * (t % 1.0)) * 32767).astype(np.int16)
+            try:
+                import numpy as np
+
+                t = np.arange(n, dtype=np.float32) / AUDIO_RATE
+                tone_bytes = (
+                    0.14 * np.sin(2 * np.pi * 440.0 * t) * np.exp(-1.5 * (t % 1.0)) * 32767
+                ).astype(np.int16).tobytes()
+            except ImportError:
+                samples = array("h")
+                for i in range(n):
+                    t_sec = i / AUDIO_RATE
+                    val = int(0.14 * math.sin(2 * math.pi * 440.0 * t_sec) * math.exp(-1.5 * (t_sec % 1.0)) * 32767)
+                    samples.append(max(-32767, min(32767, val)))
+                tone_bytes = samples.tobytes()
             with wave.open(str(wp), "wb") as wf:
                 wf.setnchannels(1)
                 wf.setsampwidth(2)
                 wf.setframerate(AUDIO_RATE)
-                wf.writeframes(tone.tobytes())
+                wf.writeframes(tone_bytes)
 
     for wp in wav_paths:
         dur_sec = 4.5
@@ -421,6 +438,10 @@ def _format_vtt_ts(sec: float) -> str:
 
 
 def _encode_frames_to_mp4(frames_rgb_iter, total_frames: int, wav_path: Path, out_mp4: Path) -> None:
+    try:
+        import imageio_ffmpeg
+    except ImportError as exc:
+        raise RuntimeError("imageio-ffmpeg is not available in this runtime environment.") from exc
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
     tmp_mp4 = out_mp4.with_suffix(".tmp.mp4")
     ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()

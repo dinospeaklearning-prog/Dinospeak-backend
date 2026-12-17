@@ -1,10 +1,12 @@
 import logging
+import os
 from collections.abc import Generator
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import NullPool
 
 from app.core.config import get_settings
 from app.db.postgres_url import build_postgres_connect_args, normalize_database_url
@@ -18,12 +20,16 @@ def create_db_engine(database_url: str | None = None) -> Engine:
     url = normalize_database_url(database_url or settings.DATABASE_URL)
     connect_args = build_postgres_connect_args(url)
 
-    return create_engine(
-        url,
-        pool_pre_ping=settings.DB_POOL_PRE_PING,
-        echo=settings.DB_ECHO,
-        connect_args=connect_args,
-    )
+    kwargs: dict[str, object] = {
+        "pool_pre_ping": settings.DB_POOL_PRE_PING,
+        "echo": settings.DB_ECHO,
+        "connect_args": connect_args,
+    }
+    if os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV"):
+        # Stateless serverless lambdas should not hold persistent pools against PgBouncer.
+        kwargs["poolclass"] = NullPool
+
+    return create_engine(url, **kwargs)
 
 
 engine = create_db_engine()

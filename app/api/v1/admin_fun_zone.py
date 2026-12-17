@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.config import get_runtime_storage_root
 from app.core.security import require_admin
 from app.db.session import get_db
 from app.models.fun_zone import (
@@ -36,7 +37,7 @@ from app.services.fun_zone_seed import ensure_fun_zone_seeded
 
 router = APIRouter(prefix="/admin/fun-zone", tags=["admin-fun-zone"])
 
-FUN_UPLOADS_DIR = (Path(__file__).resolve().parents[3] / "storage" / "fun_zone" / "uploads").resolve()
+FUN_UPLOADS_DIR = (get_runtime_storage_root() / "storage" / "fun_zone" / "uploads").resolve()
 _ALLOWED_IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".svg"}
 _ALLOWED_AUDIO_EXT = {".mp3", ".wav", ".ogg", ".m4a"}
 _ALLOWED_VIDEO_EXT = {".mp4", ".webm"}

@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.config import get_runtime_storage_root
 from app.core.security import require_admin
 from app.db.session import get_db
 from app.models.learning import StudentQuizAttempt
@@ -154,7 +155,7 @@ def get_admin_engagement_summary(
     )
 
 
-_ACCESSORY_ASSETS_DIR = (Path(__file__).resolve().parents[3] / "storage" / "accessories").resolve()
+_ACCESSORY_ASSETS_DIR = (get_runtime_storage_root() / "storage" / "accessories").resolve()
 _ALLOWED_EXT = {".png", ".jpg", ".jpeg", ".webp", ".svg"}
 
 

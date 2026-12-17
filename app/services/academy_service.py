@@ -13,7 +13,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.config import get_settings
+from app.core.config import get_runtime_storage_root, get_settings
 from app.models.academy import (
     AcademyAssignment,
     AcademyClass,
@@ -30,7 +30,7 @@ from app.services.games_service import sync_student_rewards_and_progress
 
 ACADEMY_STORAGE_DIR = Path(
     os.environ.get("ACADEMY_STORAGE_DIR")
-    or str(Path(__file__).resolve().parents[2] / "storage" / "academy")
+    or str(get_runtime_storage_root() / "storage" / "academy")
 ).resolve()
 ACADEMY_VIDEOS_DIR = (ACADEMY_STORAGE_DIR / "videos").resolve()
 ACADEMY_THUMBS_DIR = (ACADEMY_STORAGE_DIR / "thumbs").resolve()

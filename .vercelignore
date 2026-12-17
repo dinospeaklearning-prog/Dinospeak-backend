@@ -1,0 +1,16 @@
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.pytest_uploads/
+tests/
+scripts/
+uploads/
+storage/
+backups/
+.env
+.env.*
+!.env.example
+*.log
+Dockerfile

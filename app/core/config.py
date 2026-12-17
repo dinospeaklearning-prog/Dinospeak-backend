@@ -1,4 +1,5 @@
 from functools import lru_cache
+import os
 from pathlib import Path
 import secrets
 from typing import Literal
@@ -9,6 +10,16 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from app.db.postgres_url import normalize_database_url
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
+
+
+def get_runtime_storage_root() -> Path:
+    """Use BACKEND_DIR locally, or /tmp/dinospeak when deployed on read-only serverless hosts."""
+    if os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV") or not os.access(BACKEND_DIR, os.W_OK):
+        return Path("/tmp/dinospeak")
+    return BACKEND_DIR
+
+
+_DEFAULT_STORAGE_ROOT = get_runtime_storage_root()
 
 
 class Settings(BaseSettings):
@@ -41,10 +52,10 @@ class Settings(BaseSettings):
     RATE_LIMIT_ENABLED: bool = True
     RATE_LIMIT_AUTH_PER_MINUTE: int = 60
 
-    UPLOAD_DIR: str = str(BACKEND_DIR / "uploads" / "pdfs")
-    GENERATED_PDF_DIR: str = str(BACKEND_DIR / "uploads" / "generated_notes")
-    PUBLISHED_PDF_DIR: str = str(BACKEND_DIR / "uploads" / "published_notes")
-    RENDERED_PAGES_DIR: str = str(BACKEND_DIR / "uploads" / "rendered_pages")
+    UPLOAD_DIR: str = str(_DEFAULT_STORAGE_ROOT / "uploads" / "pdfs")
+    GENERATED_PDF_DIR: str = str(_DEFAULT_STORAGE_ROOT / "uploads" / "generated_notes")
+    PUBLISHED_PDF_DIR: str = str(_DEFAULT_STORAGE_ROOT / "uploads" / "published_notes")
+    RENDERED_PAGES_DIR: str = str(_DEFAULT_STORAGE_ROOT / "uploads" / "rendered_pages")
     MAX_PDF_SIZE_MB: int = 25
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "auto"
@@ -58,6 +69,7 @@ class Settings(BaseSettings):
         "http://192.168.0.171:8081",
         "http://192.168.0.171:8082",
     ]
+    CORS_ORIGIN_REGEX: str = r"^https://[a-zA-Z0-9-]+\.vercel\.app$"
     CORS_ALLOW_CREDENTIALS: bool = True
 
     @field_validator("DATABASE_URL", mode="after")
