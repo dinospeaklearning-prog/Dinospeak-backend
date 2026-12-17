@@ -1,0 +1,42 @@
+# Python & Virtual Environments
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+ENV/
+env/
+build/
+dist/
+*.egg-info/
+
+# Environment & Secrets (NEVER commit credentials)
+.env
+.env.*
+.env.bak.*
+!.env.example
+
+# Testing & Linters
+.pytest_cache/
+.pytest_uploads/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+
+# Runtime Student Data, Media, Uploads & Backups
+uploads/
+storage/
+backups/
+*.sql
+*.sqlite*
+*.db
+
+# Logs & OS
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

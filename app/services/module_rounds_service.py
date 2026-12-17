@@ -1,0 +1,1293 @@
+from datetime import datetime, timezone
+from difflib import SequenceMatcher
+import re
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from pydantic import BaseModel as _PydanticBaseModel, Field as _PydanticField
+from app.core.config import Settings
+from app.models.adventure import AdventureRound, StudentAdventureRoundRecord
+from app.models.module_rounds import ModuleRound, StudentModuleRoundRecord
+from app.models.rewards import DinoAccessory, StudentShopItem
+from app.schemas.module_rounds import (
+    ModuleAICoachRequest,
+    ModuleAICoachResponse,
+    ModuleRoundItemFeedback,
+    ModuleRoundSubmitRequest,
+    ModuleRoundSubmitResponse,
+    ModuleSummaryOut,
+    PronunciationWordEvaluateRequest,
+    PronunciationWordEvaluateResponse,
+    SpeakingAnswerEvaluateRequest,
+    SpeakingAnswerEvaluateResponse,
+    StudentModuleRoundOut,
+    StudentModulesOverviewResponse,
+)
+from app.services.games_service import sync_student_rewards_and_progress
+from app.services.gemini_client import call_gemini_generate_content, parse_gemini_json
+from app.services.module_rounds_catalog import (
+    DEFAULT_DINO_ACCESSORIES,
+    MODULE_DEFINITIONS,
+    MODULE_META_BY_KEY,
+    build_mandatory_rounds_catalog,
+)
+
+NON_ALNUM_RE = re.compile(r"[^a-z0-9\s]")
+
+
+def class_band_for_level(class_level: int) -> str:
+    if class_level <= 4:
+        return "1-4"
+    if class_level <= 8:
+        return "5-8"
+    return "9-12"
+
+
+def ensure_module_rounds_seeded(db: Session) -> None:
+    """Idempotently ensure all 100 predefined rounds (1-20 published, 21-100 unpublished) exist across all 9 modules."""
+    existing_rows = list(
+        db.execute(
+            select(ModuleRound).where(ModuleRound.class_scope == 0)
+        ).scalars().all()
+    )
+    existing_by_pair = {(r.module_key, r.round_number): r for r in existing_rows}
+
+    catalog = build_mandatory_rounds_catalog()
+    changed = False
+    for row_data in catalog:
+        key_pair = (row_data["module_key"], row_data["round_number"])
+        existing_r = existing_by_pair.get(key_pair)
+        if existing_r is None:
+            db.add(ModuleRound(**row_data))
+            changed = True
+        elif (
+            row_data["module_key"] in {"ai_tutor", "speaking", "pronunciation"}
+            and isinstance(existing_r.class_variants, dict)
+            and not any(
+                isinstance(v, dict) and isinstance(v.get("items"), list) and len(v["items"]) > 0
+                for v in existing_r.class_variants.values()
+            )
+        ):
+            # Upgrade legacy prompt-only ai_tutor/speaking/pronunciation rows cleanly without altering student progress or publish state
+            existing_r.title = row_data["title"]
+            existing_r.description = row_data["description"]
+            existing_r.explanation = row_data["explanation"]
+            existing_r.class_variants = row_data["class_variants"]
+            existing_r.xp_reward = row_data["xp_reward"]
+            existing_r.coins_reward = row_data["coins_reward"]
+            changed = True
+        elif (
+            row_data["module_key"] in {"grammar", "vocabulary", "reading"}
+            and isinstance(existing_r.class_variants, dict)
+            and not any(
+                isinstance(v, dict)
+                and isinstance(v.get("items"), list)
+                and len(v["items"]) > 0
+                and isinstance(v["items"][0], dict)
+                and "question_type" in v["items"][0]
+                for v in existing_r.class_variants.values()
+            )
+        ):
+            # Upgrade legacy grammar/vocabulary/reading catalog rows cleanly while preserving is_published and student progress
+            existing_r.title = row_data["title"]
+            existing_r.description = row_data["description"]
+            existing_r.explanation = row_data["explanation"]
+            if row_data.get("audio_text"):
+                existing_r.audio_text = row_data["audio_text"]
+            existing_r.class_variants = row_data["class_variants"]
+            existing_r.xp_reward = row_data["xp_reward"]
+            existing_r.coins_reward = row_data["coins_reward"]
+            changed = True
+    if changed:
+        db.commit()
+
+
+def ensure_dino_accessories_seeded(db: Session) -> list[DinoAccessory]:
+    """Idempotently ensure the official Dino Accessories Shop catalog exists in PostgreSQL."""
+    existing = list(
+        db.execute(select(DinoAccessory).order_by(DinoAccessory.sort_order.asc(), DinoAccessory.id.asc()))
+        .scalars()
+        .all()
+    )
+    existing_by_code = {a.code: a for a in existing}
+    changed = False
+    for acc_data in DEFAULT_DINO_ACCESSORIES:
+        cur = existing_by_code.get(acc_data["code"])
+        if cur is None:
+            obj = DinoAccessory(**acc_data, is_published=True, is_active=True)
+            db.add(obj)
+            existing_by_code[obj.code] = obj
+            changed = True
+        elif not cur.fit_config and acc_data.get("fit_config"):
+            cur.fit_config = dict(acc_data["fit_config"])
+            changed = True
+    if changed:
+        db.commit()
+        existing = list(
+            db.execute(select(DinoAccessory).order_by(DinoAccessory.sort_order.asc(), DinoAccessory.id.asc()))
+            .scalars()
+            .all()
+        )
+    return existing
+
+
+def _select_content_for_class(round_obj: ModuleRound, class_level: int) -> dict[str, Any]:
+    variants = dict(round_obj.class_variants or {})
+    band = class_band_for_level(class_level)
+    if isinstance(variants.get(band), dict):
+        return dict(variants[band])
+    for fallback_key in ("1-4", "5-8", "9-12"):
+        if isinstance(variants.get(fallback_key), dict):
+            return dict(variants[fallback_key])
+    return variants
+
+
+def _effective_rounds_for_student(
+    db: Session,
+    module_key: str,
+    class_level: int,
+    *,
+    published_only: bool = True,
+) -> list[ModuleRound]:
+    """
+    Merge default class_scope=0 rounds with any class-specific custom rounds (class_scope=class_level).
+    Class-specific overrides win cleanly on the same round_number.
+    """
+    stmt = select(ModuleRound).where(
+        ModuleRound.module_key == module_key,
+        ModuleRound.class_scope.in_([0, class_level]),
+    )
+    if published_only:
+        stmt = stmt.where(ModuleRound.is_published.is_(True))
+    rows = list(db.execute(stmt.order_by(ModuleRound.round_number.asc(), ModuleRound.class_scope.asc())).scalars().all())
+
+    by_num: dict[int, ModuleRound] = {}
+    for r in rows:
+        # Prefer exact class_scope match over 0 if both exist for the same round_number
+        if r.round_number not in by_num or r.class_scope == class_level:
+            by_num[r.round_number] = r
+    return [by_num[n] for n in sorted(by_num.keys())]
+
+
+def list_student_rounds_for_module(
+    db: Session,
+    student_id: int,
+    class_level: int,
+    module_key: str,
+) -> list[StudentModuleRoundOut]:
+    ensure_module_rounds_seeded(db)
+    pub_rounds = _effective_rounds_for_student(db, module_key, class_level, published_only=True)
+
+    rec_rows = db.execute(
+        select(StudentModuleRoundRecord).where(
+            StudentModuleRoundRecord.student_id == student_id,
+            StudentModuleRoundRecord.module_key == module_key,
+        )
+    ).scalars().all()
+    rec_by_num = {r.round_number: r for r in rec_rows}
+
+    completed_nums = {n for n, rec in rec_by_num.items() if rec.status == "completed"}
+    highest_completed = max(completed_nums, default=0)
+
+    out: list[StudentModuleRoundOut] = []
+    for mr in pub_rounds:
+        rec = rec_by_num.get(mr.round_number)
+        if mr.round_number in completed_nums:
+            st = "completed"
+        elif mr.round_number <= highest_completed + 1 or mr.round_number == 1:
+            st = "unlocked"
+        else:
+            st = "locked"
+
+        out.append(
+            StudentModuleRoundOut(
+                id=mr.id,
+                module_key=mr.module_key,
+                round_number=mr.round_number,
+                class_scope=mr.class_scope,
+                title=mr.title,
+                description=mr.description,
+                difficulty=mr.difficulty,
+                min_pass_score=mr.min_pass_score,
+                xp_reward=mr.xp_reward,
+                coins_reward=mr.coins_reward,
+                is_mandatory=mr.round_number <= 20,
+                status=st,  # type: ignore[arg-type]
+                best_score_percent=rec.best_score_percent if rec else 0,
+                stars_earned=rec.stars_earned if rec else 0,
+                attempts_count=rec.attempts_count if rec else 0,
+                audio_text=mr.audio_text,
+                audio_url=mr.audio_url,
+                explanation=mr.explanation,
+                content=_select_content_for_class(mr, class_level),
+            )
+        )
+    return out
+
+
+def get_student_modules_overview(
+    db: Session,
+    student_id: int,
+    class_level: int,
+    student_name: str,
+) -> StudentModulesOverviewResponse:
+    ensure_module_rounds_seeded(db)
+
+    all_pub_counts_rows = db.execute(
+        select(
+            ModuleRound.module_key,
+            func.count(func.distinct(ModuleRound.round_number)).filter(ModuleRound.is_published.is_(True)),
+            func.count(func.distinct(ModuleRound.round_number)).filter(ModuleRound.is_published.is_(False)),
+        )
+        .where(ModuleRound.class_scope.in_([0, class_level]))
+        .group_by(ModuleRound.module_key)
+    ).all()
+    counts_map = {str(mk): (int(pub), int(unpub)) for mk, pub, unpub in all_pub_counts_rows}
+
+    completed_rows = db.execute(
+        select(
+            StudentModuleRoundRecord.module_key,
+            func.count(func.distinct(StudentModuleRoundRecord.round_number)),
+            func.coalesce(func.max(StudentModuleRoundRecord.round_number), 0),
+        )
+        .where(
+            StudentModuleRoundRecord.student_id == student_id,
+            StudentModuleRoundRecord.status == "completed",
+        )
+        .group_by(StudentModuleRoundRecord.module_key)
+    ).all()
+    comp_map = {str(mk): (int(cnt), int(mx)) for mk, cnt, mx in completed_rows}
+
+    summaries: list[ModuleSummaryOut] = []
+    total_completed = 0
+    total_published = 0
+    rec_key = "ai_tutor"
+    rec_round = 1
+    found_unfinished = False
+
+    for meta in MODULE_DEFINITIONS:
+        mk = meta["module_key"]
+        pub_cnt, unpub_cnt = counts_map.get(mk, (20, 0))
+        comp_cnt, max_comp = comp_map.get(mk, (0, 0))
+        cur_rn = min(pub_cnt, max_comp + 1) if pub_cnt > 0 else 1
+        pct = min(100, int(round((comp_cnt / max(1, pub_cnt)) * 100)))
+        summaries.append(
+            ModuleSummaryOut(
+                module_key=mk,
+                title=meta["title"],
+                tamil_title=meta["tamil_title"],
+                description=meta["description"],
+                emoji=meta["emoji"],
+                color_hex=meta["color_hex"],
+                mandatory_rounds=20,
+                published_rounds=pub_cnt,
+                unpublished_additional_rounds=unpub_cnt,
+                completed_rounds=comp_cnt,
+                current_round_number=cur_rn,
+                progress_percent=pct,
+            )
+        )
+        total_completed += comp_cnt
+        total_published += pub_cnt
+        if not found_unfinished and comp_cnt < pub_cnt:
+            rec_key = mk
+            rec_round = cur_rn
+            found_unfinished = True
+
+    # Also summarize Adventure World progress cleanly in total_completed/published or recommended
+    adv_pub = int(
+        db.execute(
+            select(func.count(AdventureRound.id)).where(AdventureRound.is_published.is_(True))
+        ).scalar_one()
+    )
+    adv_unpub = int(
+        db.execute(
+            select(func.count(AdventureRound.id)).where(AdventureRound.is_published.is_(False))
+        ).scalar_one()
+    )
+    adv_comp = int(
+        db.execute(
+            select(func.count(StudentAdventureRoundRecord.id)).where(
+                StudentAdventureRoundRecord.student_id == student_id,
+                StudentAdventureRoundRecord.status == "completed",
+            )
+        ).scalar_one()
+    )
+    summaries.append(
+        ModuleSummaryOut(
+            module_key="adventure_world",
+            title="Dino Adventure World",
+            tamil_title="டைனோ சாகச உலகம்",
+            description="100-round jungle map adventure across 10 themed worlds!",
+            emoji="🗺️",
+            color_hex="#16A34A",
+            mandatory_rounds=20,
+            published_rounds=adv_pub,
+            unpublished_additional_rounds=adv_unpub,
+            completed_rounds=adv_comp,
+            current_round_number=min(max(1, adv_pub), adv_comp + 1),
+            progress_percent=min(100, int(round((adv_comp / max(1, adv_pub)) * 100))),
+        )
+    )
+
+    return StudentModulesOverviewResponse(
+        student_id=student_id,
+        student_name=student_name,
+        class_level=class_level,
+        total_completed_rounds=total_completed + adv_comp,
+        total_published_rounds=total_published + adv_pub,
+        recommended_module_key=rec_key,
+        recommended_round_number=rec_round,
+        modules=summaries,
+    )
+
+
+def _norm_words(txt: str) -> str:
+    return re.sub(r"\s+", " ", NON_ALNUM_RE.sub(" ", (txt or "").lower())).strip()
+
+
+class _GeminiSpeakingEval(_PydanticBaseModel):
+    corrected_sentence: str = _PydanticField(..., min_length=1)
+    feedback_points: list[str] = _PydanticField(..., min_length=1)
+    grammar_tip: str = _PydanticField(..., min_length=3)
+    score_percent: int = _PydanticField(..., ge=0, le=100)
+
+
+def _evaluate_speaking_locally(
+    *,
+    spoken_text: str,
+    example_sentence: str,
+    keywords: list[str],
+    class_level: int,
+    language: str = "en",
+) -> SpeakingAnswerEvaluateResponse:
+    cleaned = " ".join((spoken_text or "").strip().split())
+    norm_str = _norm_words(cleaned)
+    words = norm_str.split() if norm_str else []
+    word_count = len(words)
+    clean_kws = [str(k).strip().lower() for k in keywords if str(k).strip()]
+    matched_kws = [k for k in clean_kws if k in norm_str]
+
+    if not cleaned:
+        msg_pts = (
+            [
+                "பதில் எதுவும் பதிவு செய்யப்படவில்லை.",
+                "மைக்ரோஃபோன் மூலம் பேசவும் அல்லது கீழே தட்டச்சு செய்யவும்.",
+            ]
+            if language == "ta"
+            else [
+                "No spoken or typed sentence detected yet.",
+                "Tap the microphone button to speak, or type your sentence in the box below.",
+            ]
+        )
+        return SpeakingAnswerEvaluateResponse(
+            accepted=False,
+            score_percent=0,
+            word_count=0,
+            matched_keywords=[],
+            corrected_sentence=example_sentence or "",
+            feedback_points=msg_pts,
+            grammar_tip=(
+                "தொடங்க 'I...' அல்லது முழு ஆங்கில வாக்கியத்தை முயற்சிக்கவும்."
+                if language == "ta"
+                else "Try speaking or typing one complete English sentence with a subject and verb."
+            ),
+            engine_source="dinospeak-grammar-v1",
+        )
+
+    corrected = cleaned[0].upper() + cleaned[1:]
+    corrected = re.sub(r"\bi\b", "I", corrected)
+    grammar_fixes: list[str] = []
+
+    if re.search(r"\bi\b", f" {cleaned} ") and not re.search(r"\bI\b", cleaned):
+        grammar_fixes.append("Capitalize the pronoun 'I'.")
+    if re.search(r"\b(he|she|it)\s+don't\b", cleaned, flags=re.IGNORECASE):
+        corrected = re.sub(r"\b(he|she|it)\s+don't\b", r"\1 doesn't", corrected, flags=re.IGNORECASE)
+        grammar_fixes.append("Use \"doesn't\" with singular subjects (he/she/it).")
+    if re.search(r"\b(he|she|it)\s+(go|come|like|play|have|wake|eat)\b", cleaned, flags=re.IGNORECASE):
+        fix_map = {
+            "go": "goes",
+            "come": "comes",
+            "like": "likes",
+            "play": "plays",
+            "have": "has",
+            "wake": "wakes",
+            "eat": "eats",
+        }
+        def _repl_verb(m: re.Match[str]) -> str:
+            v = m.group(2).lower()
+            return f"{m.group(1)} {fix_map.get(v, v)}"
+        corrected = re.sub(
+            r"\b(he|she|it)\s+(go|come|like|play|have|wake|eat)\b",
+            _repl_verb,
+            corrected,
+            flags=re.IGNORECASE,
+        )
+        grammar_fixes.append("Add -s/-es (or use 'has') with singular 'he/she/it' in simple present tense.")
+    if re.search(r"\byesterday\b", cleaned, flags=re.IGNORECASE) and re.search(
+        r"\b(go|come|see|eat|buy|make)\b", cleaned, flags=re.IGNORECASE
+    ):
+        past_map = {"go": "went", "come": "came", "see": "saw", "eat": "ate", "buy": "bought", "make": "made"}
+        for base_v, past_v in past_map.items():
+            corrected = re.sub(rf"\b{base_v}\b", past_v, corrected, flags=re.IGNORECASE)
+        grammar_fixes.append("With past time words like 'yesterday', use past tense verbs ('went', 'saw', 'ate').")
+
+    if corrected and corrected[-1] not in ".!?":
+        corrected += "."
+
+    min_target_words = 4 if class_level <= 4 else 6 if class_level <= 8 else 8
+    kw_ratio = (len(matched_kws) / max(1, len(clean_kws))) if clean_kws else 0.5
+    len_score = min(45, int(round((word_count / max(1, min_target_words)) * 45)))
+    kw_score = int(round(kw_ratio * 25))
+    structure_score = 30 - min(20, len(grammar_fixes) * 8)
+    sim = SequenceMatcher(None, norm_str, _norm_words(example_sentence)).ratio() if example_sentence else 0.6
+    score_percent = max(25, min(100, int(round(len_score + kw_score + structure_score + sim * 8))))
+
+    feedback_points: list[str] = []
+    if language == "ta":
+        if len(grammar_fixes) == 0 and word_count >= min_target_words:
+            feedback_points.append("நல்ல வாக்கிய அமைப்பு! உங்கள் வாக்கியம் தெளிவாக உள்ளது.")
+        elif grammar_fixes:
+            feedback_points.append(f"இலக்கணத் திருத்தம்: {' '.join(grammar_fixes)}")
+        else:
+            feedback_points.append("தொடக்கம் நன்று! மேலும் சில விவரங்களைச் சேர்த்துச் சொல்லுங்கள்.")
+        if matched_kws:
+            feedback_points.append(f"பயனுள்ள தலைப்புச் சொற்கள்: {', '.join(matched_kws[:4])}.")
+        else:
+            feedback_points.append("தலைப்புக்கு ஏற்ற முக்கியச் சொற்களைப் பயன்படுத்த முயற்சிக்கவும்.")
+        if word_count < min_target_words:
+            feedback_points.append(f"குறைந்தது {min_target_words} சொற்கள் கொண்ட முழு வாக்கியமாகப் பேசவும்.")
+        else:
+            feedback_points.append("நிறைவான பதில்! இதே போல் தெளிவாகத் தொடருங்கள்.")
+    else:
+        if not grammar_fixes:
+            feedback_points.append("Good sentence structure!")
+        else:
+            feedback_points.extend(grammar_fixes[:2])
+
+        if matched_kws:
+            feedback_points.append(f"Clear and relevant answer using: {', '.join(matched_kws[:3])}.")
+        elif word_count >= 3:
+            feedback_points.append("Clear start! Try connecting directly to the round topic.")
+
+        if word_count < min_target_words:
+            feedback_points.append(
+                f"Try adding a few more details ({word_count} words spoken; aim for {min_target_words}+ words)."
+            )
+        elif len(feedback_points) < 3:
+            feedback_points.append("Well-paced complete English expression!")
+
+    grammar_tip = (
+        grammar_fixes[0]
+        if grammar_fixes
+        else (
+            "Great grammar! Keep practicing full sentences aloud."
+            if language == "en"
+            else "சிறப்பான இலக்கணம்! முழு வாக்கியங்களை உரக்கப் பயிற்சி செய்யுங்கள்."
+        )
+    )
+
+    return SpeakingAnswerEvaluateResponse(
+        accepted=score_percent >= 60,
+        score_percent=score_percent,
+        word_count=word_count,
+        matched_keywords=matched_kws,
+        corrected_sentence=corrected,
+        feedback_points=feedback_points[:3],
+        grammar_tip=grammar_tip,
+        engine_source="dinospeak-grammar-v1",
+    )
+
+
+def evaluate_speaking_exercise(
+    *,
+    db: Session,
+    student_id: int,
+    class_level: int,
+    payload: SpeakingAnswerEvaluateRequest,
+    settings: Settings,
+) -> SpeakingAnswerEvaluateResponse:
+    """Evaluate a single Speaking Practice response using Gemini Free Tier when available, else local analyzer."""
+    local_eval = _evaluate_speaking_locally(
+        spoken_text=payload.spoken_text,
+        example_sentence=payload.example_sentence,
+        keywords=payload.keywords,
+        class_level=class_level,
+        language=payload.language,
+    )
+    cleaned = " ".join((payload.spoken_text or "").strip().split())
+    if not cleaned or not settings.GEMINI_API_KEY:
+        return local_eval
+
+    lang_note = (
+        "Write feedback_points and grammar_tip in clear Tamil (தமிழ்) while keeping corrected_sentence in English."
+        if payload.language == "ta"
+        else "Write all fields in simple, encouraging English."
+    )
+    prompt = (
+        f"You are DinoSpeak's English Speaking Coach evaluating a Class {class_level} student's spoken/typed response.\n"
+        f"Do not ask for or include any personal student information.\n"
+        f"{lang_note}\n"
+        f"Prompt: {payload.prompt_text or 'Speak clearly in complete sentences.'}\n"
+        f"Example model: {payload.example_sentence}\n"
+        f"Student response: {cleaned}\n\n"
+        "Return strict JSON:\n"
+        '- "corrected_sentence": natural grammatically correct version of student response (preserve meaning)\n'
+        '- "feedback_points": array of 2-3 short, constructive points about sentence structure, clarity, or details to add\n'
+        '- "grammar_tip": one concise actionable grammar or sentence suggestion\n'
+        '- "score_percent": honest integer 0-100 based only on grammar & completeness of the submitted response'
+    )
+    res = call_gemini_generate_content(
+        api_key=settings.GEMINI_API_KEY,
+        model=settings.GEMINI_MODEL,
+        max_rpm=settings.GEMINI_MAX_RPM,
+        payload={
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.3},
+        },
+        timeout=16.0,
+    )
+    if res.ok and res.text:
+        try:
+            parsed = _GeminiSpeakingEval.model_validate(parse_gemini_json(res.text))
+            resolved = res.model_used or settings.GEMINI_MODEL
+            # Keep deterministic word_count & matched_keywords grounded in real student input
+            return SpeakingAnswerEvaluateResponse(
+                accepted=parsed.score_percent >= 60,
+                score_percent=parsed.score_percent,
+                word_count=local_eval.word_count,
+                matched_keywords=local_eval.matched_keywords,
+                corrected_sentence=parsed.corrected_sentence,
+                feedback_points=parsed.feedback_points[:3],
+                grammar_tip=parsed.grammar_tip,
+                engine_source=f"gemini:{resolved}",
+            )
+        except Exception:
+            pass
+    return local_eval
+
+
+class _GeminiPronunciationEval(_PydanticBaseModel):
+    feedback_points: list[str] = _PydanticField(..., min_length=1)
+    pronunciation_guidance: str = _PydanticField(..., min_length=3)
+
+
+def _evaluate_pronunciation_word_locally(
+    *,
+    target_word: str,
+    recognized_word: str,
+    phonetic: str,
+    syllables: str,
+    pronunciation_tip: str,
+    has_audio_recording: bool,
+    language: str = "en",
+) -> PronunciationWordEvaluateResponse:
+    target_clean = target_word.strip()
+    target_norm = _norm_words(target_clean)
+    rec_raw = " ".join((recognized_word or "").strip().split())
+    rec_norm = _norm_words(rec_raw)
+    syl_guide = syllables or target_clean
+    phon_guide = phonetic or f"/{target_norm}/"
+    base_tip = pronunciation_tip or f"Break '{target_clean}' into clear syllables: {syl_guide}."
+
+    limitation_note = (
+        "உலாவி பேச்சு அறிதல் சொல்லின் துல்லியத்தை மட்டுமே சரிபார்க்கும்; Replay Recording மூலம் உங்கள் உச்சரிப்பைக் கேட்டு மேம்படுத்துங்கள்."
+        if language == "ta"
+        else "Speech assessment checks recognized word match; use Listen & Replay Recording to self-check accent, stress, and clarity."
+    )
+
+    if not rec_norm and has_audio_recording:
+        return PronunciationWordEvaluateResponse(
+            matched=True,
+            recognized_word="(audio recorded)",
+            target_word=target_clean,
+            match_status="audio_only",
+            headline=(
+                "ஒலிப் பதிவு சேமிக்கப்பட்டது!"
+                if language == "ta"
+                else "Audio recording saved!"
+            ),
+            feedback_points=(
+                [
+                    "உங்கள் குரல் வெற்றிகரமாகப் பதிவு செய்யப்பட்டது.",
+                    "தானியங்கி பேச்சு-உரை அறிதல் இந்த உலாவியில் இல்லாததால் Replay Recording அழுத்தி கேட்டுச் சரிபார்க்கவும்.",
+                    f"சரியான ஒலியமைப்பு: {syl_guide} ({phon_guide}).",
+                ]
+                if language == "ta"
+                else [
+                    "Your voice recording was captured cleanly.",
+                    "Automatic speech-to-text is unavailable in this browser — tap Replay Recording and compare with Listen.",
+                    f"Say cleanly in beats: {syl_guide} ({phon_guide}).",
+                ]
+            ),
+            pronunciation_guidance=base_tip,
+            limitation_note=limitation_note,
+            engine_source="dinospeak-pronunciation-v1",
+        )
+
+    if not rec_norm:
+        return PronunciationWordEvaluateResponse(
+            matched=False,
+            recognized_word="",
+            target_word=target_clean,
+            match_status="empty",
+            headline=(
+                "சொல் இன்னும் பதிவு செய்யப்படவில்லை"
+                if language == "ta"
+                else "No spoken word detected yet"
+            ),
+            feedback_points=(
+                [
+                    "முதலில் 🔊 அழுத்தி சரியான உச்சரிப்பைக் கேளுங்கள்.",
+                    "பிறகு மைக்ரோஃபோனை அழுத்திச் சொல்லுங்கள் அல்லது நீங்கள் உச்சரித்த சொல்லைக் கீழே தட்டச்சு செய்யவும்.",
+                ]
+                if language == "ta"
+                else [
+                    "First tap Listen (🔊) to hear the correct pronunciation clearly.",
+                    "Then tap Record Pronunciation and speak the word aloud (or type it if mic is unavailable).",
+                ]
+            ),
+            pronunciation_guidance=base_tip,
+            limitation_note=limitation_note,
+            engine_source="dinospeak-pronunciation-v1",
+        )
+
+    tokens = rec_norm.split()
+    best_ratio = SequenceMatcher(None, rec_norm, target_norm).ratio()
+    if len(tokens) > 1:
+        best_ratio = max(best_ratio, max(SequenceMatcher(None, tk, target_norm).ratio() for tk in tokens))
+    exact_hit = target_norm in tokens or rec_norm == target_norm
+
+    if exact_hit:
+        return PronunciationWordEvaluateResponse(
+            matched=True,
+            recognized_word=rec_raw,
+            target_word=target_clean,
+            match_status="exact",
+            headline=(
+                f"சரியான சொல் அடையாளம் காணப்பட்டது: '{target_clean}'!"
+                if language == "ta"
+                else f"Correct word recognized: '{target_clean}'!"
+            ),
+            feedback_points=(
+                [
+                    f"'{rec_raw}' சரியாக அடையாளம் காணப்பட்டது.",
+                    f"அசை வழிகாட்டி: {syl_guide} ({phon_guide}).",
+                    "தெளிவான உச்சரிப்பு! அடுத்த சொல்லுக்குச் செல்லத் தயார்.",
+                ]
+                if language == "ta"
+                else [
+                    f"Recognized word '{rec_raw}' matches '{target_clean}' cleanly!",
+                    f"Syllable rhythm check: {syl_guide} ({phon_guide}).",
+                    "Keep practicing aloud to strengthen natural rhythm and confidence!",
+                ]
+            ),
+            pronunciation_guidance=base_tip,
+            limitation_note=limitation_note,
+            engine_source="dinospeak-pronunciation-v1",
+        )
+
+    if best_ratio >= 0.72:
+        return PronunciationWordEvaluateResponse(
+            matched=True,
+            recognized_word=rec_raw,
+            target_word=target_clean,
+            match_status="close",
+            headline=(
+                f"நெருக்கமான முயற்சி! கேட்ட சொல்: '{rec_raw}'"
+                if language == "ta"
+                else f"Very close! Heard '{rec_raw}' for '{target_clean}'"
+            ),
+            feedback_points=(
+                [
+                    f"நீங்கள் கூறியது '{rec_raw}', இலக்கு சொல் '{target_clean}'.",
+                    f"ஒவ்வொரு அசையையும் மெதுவாக உச்சரிக்கவும்: {syl_guide}.",
+                    "🔊 கேட்டு மீண்டும் ஒருமுறை முயற்சித்தால் இன்னும் தெளிவாகும்!",
+                ]
+                if language == "ta"
+                else [
+                    f"Recognized '{rec_raw}' — very close to target '{target_clean}'.",
+                    f"Slow down slightly on syllables: {syl_guide} ({phon_guide}).",
+                    "Tap Listen once more, then Retry if you want an exact word match!",
+                ]
+            ),
+            pronunciation_guidance=base_tip,
+            limitation_note=limitation_note,
+            engine_source="dinospeak-pronunciation-v1",
+        )
+
+    return PronunciationWordEvaluateResponse(
+        matched=False,
+        recognized_word=rec_raw,
+        target_word=target_clean,
+        match_status="mismatch",
+        headline=(
+            f"தவறான சொல் கேட்கப்பட்டது: '{rec_raw}' (இலக்கு: '{target_clean}')"
+            if language == "ta"
+            else f"Heard '{rec_raw}' instead of '{target_clean}'"
+        ),
+        feedback_points=(
+            [
+                f"பதிவு செய்த சொல் '{rec_raw}' இலக்கு சொல்லான '{target_clean}' உடன் பொருந்தவில்லை.",
+                f"அசைகளைப் பிரித்துப் படியுங்கள்: {syl_guide} ({phon_guide}).",
+                "தெளிவாக மைக்ரோஃபோனுக்கு அருகே உரக்கச் சொல்லி மீண்டும் முயற்சிக்கவும்.",
+            ]
+            if language == "ta"
+            else [
+                f"Recognized '{rec_raw}', which differs from '{target_clean}'.",
+                f"Break the word down clearly: {syl_guide} ({phon_guide}).",
+                "Tap Listen (🔊), speak slowly near your microphone, and hit Retry!",
+            ]
+        ),
+        pronunciation_guidance=base_tip,
+        limitation_note=limitation_note,
+        engine_source="dinospeak-pronunciation-v1",
+    )
+
+
+def evaluate_pronunciation_word(
+    *,
+    db: Session,
+    student_id: int,
+    class_level: int,
+    payload: PronunciationWordEvaluateRequest,
+    settings: Settings,
+) -> PronunciationWordEvaluateResponse:
+    """Evaluate a single Pronunciation Practice word using Gemini guidance when available, keeping match checks grounded."""
+    local_res = _evaluate_pronunciation_word_locally(
+        target_word=payload.target_word,
+        recognized_word=payload.recognized_word,
+        phonetic=payload.phonetic,
+        syllables=payload.syllables,
+        pronunciation_tip=payload.pronunciation_tip,
+        has_audio_recording=payload.has_audio_recording,
+        language=payload.language,
+    )
+    rec_raw = " ".join((payload.recognized_word or "").strip().split())
+    if not rec_raw or not settings.GEMINI_API_KEY:
+        return local_res
+
+    lang_note = (
+        "Write feedback_points and pronunciation_guidance in simple Tamil (தமிழ்) with clear English phonetics."
+        if payload.language == "ta"
+        else "Write feedback_points and pronunciation_guidance in friendly, encouraging English."
+    )
+    prompt = (
+        f"You are DinoSpeak's Pronunciation Coach for a Class {class_level} student.\n"
+        f"{lang_note}\n"
+        f"Do not invent acoustic scores or pretend to hear audio waveforms. Base guidance strictly on:\n"
+        f"- Target word: {payload.target_word} ({payload.phonetic}, syllables: {payload.syllables})\n"
+        f"- Speech-to-text recognized text: {rec_raw}\n"
+        f"- Match status: {local_res.match_status}\n\n"
+        "Return strict JSON:\n"
+        '- "feedback_points": 2-3 honest bullets comparing the recognized word to the target word, syllable stress, and encouragement\n'
+        '- "pronunciation_guidance": one concrete tip on mouth position, silent letters, or syllable emphasis'
+    )
+    res = call_gemini_generate_content(
+        api_key=settings.GEMINI_API_KEY,
+        model=settings.GEMINI_MODEL,
+        max_rpm=settings.GEMINI_MAX_RPM,
+        payload={
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.25},
+        },
+        timeout=15.0,
+    )
+    if res.ok and res.text:
+        try:
+            parsed = _GeminiPronunciationEval.model_validate(parse_gemini_json(res.text))
+            resolved = res.model_used or settings.GEMINI_MODEL
+            return PronunciationWordEvaluateResponse(
+                matched=local_res.matched,
+                recognized_word=local_res.recognized_word,
+                target_word=local_res.target_word,
+                match_status=local_res.match_status,
+                headline=local_res.headline,
+                feedback_points=parsed.feedback_points[:3],
+                pronunciation_guidance=parsed.pronunciation_guidance,
+                limitation_note=local_res.limitation_note,
+                engine_source=f"gemini:{resolved}",
+            )
+        except Exception:
+            pass
+    return local_res
+
+
+def grade_and_submit_module_round(
+    *,
+    db: Session,
+    student_id: int,
+    class_level: int,
+    module_key: str,
+    round_number: int,
+    payload: ModuleRoundSubmitRequest,
+    settings: Settings,
+) -> ModuleRoundSubmitResponse:
+    ensure_module_rounds_seeded(db)
+    pub_rounds = _effective_rounds_for_student(db, module_key, class_level, published_only=True)
+    round_map = {r.round_number: r for r in pub_rounds}
+    round_obj = round_map.get(round_number)
+    if round_obj is None:
+        raise ValueError("NOT_FOUND_OR_UNPUBLISHED")
+
+    rec_rows = db.execute(
+        select(StudentModuleRoundRecord).where(
+            StudentModuleRoundRecord.student_id == student_id,
+            StudentModuleRoundRecord.module_key == module_key,
+            StudentModuleRoundRecord.status == "completed",
+        )
+    ).scalars().all()
+    highest_completed = max((r.round_number for r in rec_rows), default=0)
+    if round_number > highest_completed + 1 and round_number > 1:
+        raise PermissionError("ROUND_LOCKED")
+
+    content = _select_content_for_class(round_obj, class_level)
+    feedback_items: list[ModuleRoundItemFeedback] = []
+    score_percent = 0
+    coach_feedback = ""
+
+    if module_key in {"grammar", "vocabulary", "reading", "listening"} or (
+        module_key == "ai_tutor" and isinstance(content.get("items"), list) and len(content["items"]) > 0
+    ):
+        q_items = list(content.get("items") or [])
+        if not q_items:
+            score_percent = 100
+        else:
+            correct_cnt = 0
+            for idx, q in enumerate(q_items):
+                q_type = str(q.get("question_type") or "mcq")
+                opts = list(q.get("options") or [])
+                expected_idx = int(q.get("correct_option_index", -1))
+                expected_str = opts[expected_idx] if 0 <= expected_idx < len(opts) else str(q.get("answer", ""))
+                chosen_idx = payload.selected_indices[idx] if idx < len(payload.selected_indices) else -1
+                submitted_str = (
+                    opts[chosen_idx]
+                    if 0 <= chosen_idx < len(opts)
+                    else (payload.answers[idx] if idx < len(payload.answers) else "")
+                )
+                if q_type == "summary":
+                    sub_words = _norm_words(submitted_str).split()
+                    kws = [str(k).lower() for k in (q.get("keywords") or []) if str(k).strip()]
+                    kw_hits = sum(1 for k in kws if k in _norm_words(submitted_str))
+                    is_ok = len(sub_words) >= 6 and (kw_hits >= 1 or not kws)
+                else:
+                    accepted_list = [str(a) for a in (q.get("accepted_answers") or []) if str(a).strip()]
+                    if expected_str and expected_str not in accepted_list:
+                        accepted_list.append(expected_str)
+                    is_ok = (expected_idx >= 0 and chosen_idx == expected_idx) or (
+                        bool(submitted_str.strip())
+                        and any(_norm_words(submitted_str) == _norm_words(acc) for acc in accepted_list)
+                    )
+                if is_ok:
+                    correct_cnt += 1
+                feedback_items.append(
+                    ModuleRoundItemFeedback(
+                        index=idx,
+                        correct=is_ok,
+                        submitted=submitted_str or "(no answer)",
+                        expected=expected_str,
+                        explanation=str(q.get("explanation") or ""),
+                    )
+                )
+            score_percent = int(round((correct_cnt / len(q_items)) * 100))
+
+    elif module_key == "word_games":
+        w_items = list(content.get("items") or [])
+        correct_cnt = 0
+        for idx, item in enumerate(w_items):
+            expected_w = str(item.get("word") or "").strip().upper()
+            sub_w = (payload.answers[idx] if idx < len(payload.answers) else "").strip().upper()
+            is_ok = bool(expected_w and sub_w == expected_w)
+            if is_ok:
+                correct_cnt += 1
+            feedback_items.append(
+                ModuleRoundItemFeedback(
+                    index=idx,
+                    correct=is_ok,
+                    submitted=sub_w or "(blank)",
+                    expected=expected_w,
+                    explanation=str(item.get("hint") or ""),
+                )
+            )
+        score_percent = int(round((correct_cnt / max(1, len(w_items))) * 100))
+
+    elif module_key == "english_games":
+        s_items = list(content.get("items") or [])
+        correct_cnt = 0
+        for idx, item in enumerate(s_items):
+            expected_s = str(item.get("correct_sentence") or "").strip()
+            sub_s = (payload.answers[idx] if idx < len(payload.answers) else "").strip()
+            is_ok = _norm_words(sub_s) == _norm_words(expected_s) and bool(expected_s)
+            if is_ok:
+                correct_cnt += 1
+            feedback_items.append(
+                ModuleRoundItemFeedback(
+                    index=idx,
+                    correct=is_ok,
+                    submitted=sub_s or "(blank)",
+                    expected=expected_s,
+                    explanation=str(item.get("hint") or ""),
+                )
+            )
+        score_percent = int(round((correct_cnt / max(1, len(s_items))) * 100))
+
+    elif module_key == "speaking" and isinstance(content.get("items"), list) and len(content["items"]) > 0:
+        sp_items = list(content.get("items") or [])
+        item_scores: list[int] = []
+        for idx, item in enumerate(sp_items):
+            ans_str = (payload.answers[idx] if idx < len(payload.answers) else "").strip()
+            if not ans_str and idx == 0 and payload.spoken_text.strip():
+                ans_str = payload.spoken_text.strip()
+            ev = _evaluate_speaking_locally(
+                spoken_text=ans_str,
+                example_sentence=str(item.get("example_sentence") or content.get("sample_answer") or ""),
+                keywords=list(item.get("keywords") or content.get("keywords") or []),
+                class_level=class_level,
+            )
+            item_scores.append(ev.score_percent)
+            feedback_items.append(
+                ModuleRoundItemFeedback(
+                    index=idx,
+                    correct=ev.score_percent >= round_obj.min_pass_score,
+                    submitted=ans_str or "(no response recorded)",
+                    expected=ev.corrected_sentence or str(item.get("example_sentence") or ""),
+                    explanation=f"{' '.join(ev.feedback_points)} | Tip: {ev.grammar_tip}",
+                )
+            )
+        score_percent = int(round(sum(item_scores) / max(1, len(item_scores))))
+        coach_feedback = (
+            f"Wonderful spoken English across all {len(sp_items)} exercises! Clear, natural sentences."
+            if score_percent >= round_obj.min_pass_score
+            else "Try answering every speaking exercise with complete sentences and clear topic words!"
+        )
+
+    elif module_key == "pronunciation" and isinstance(content.get("items"), list) and len(content["items"]) > 0:
+        pr_items = list(content.get("items") or [])
+        item_scores: list[int] = []
+        for idx, item in enumerate(pr_items):
+            target_w = str(item.get("word") or content.get("target_text") or "").strip()
+            ans_str = (payload.answers[idx] if idx < len(payload.answers) else "").strip()
+            if not ans_str and idx == 0 and payload.spoken_text.strip():
+                ans_str = payload.spoken_text.strip()
+            has_audio_marker = ans_str == "__AUDIO_RECORDED__"
+            ev = _evaluate_pronunciation_word_locally(
+                target_word=target_w,
+                recognized_word="" if has_audio_marker else ans_str,
+                phonetic=str(item.get("phonetic") or ""),
+                syllables=str(item.get("syllables") or ""),
+                pronunciation_tip=str(item.get("pronunciation_tip") or ""),
+                has_audio_recording=has_audio_marker,
+            )
+            item_score = (
+                100
+                if ev.match_status == "exact"
+                else 82
+                if ev.match_status == "close"
+                else 75
+                if ev.match_status == "audio_only"
+                else 25
+                if ev.match_status == "mismatch"
+                else 0
+            )
+            item_scores.append(item_score)
+            feedback_items.append(
+                ModuleRoundItemFeedback(
+                    index=idx,
+                    correct=ev.matched,
+                    submitted=ev.recognized_word or "(not recorded)",
+                    expected=target_w,
+                    explanation=f"{ev.headline} {ev.pronunciation_guidance}",
+                )
+            )
+        score_percent = int(round(sum(item_scores) / max(1, len(item_scores))))
+        coach_feedback = (
+            f"Clear pronunciation across {sum(1 for f in feedback_items if f.correct)} / {len(pr_items)} words!"
+            if score_percent >= round_obj.min_pass_score
+            else "Listen carefully to each word and practice saying all syllables cleanly to pass Round 60%+!"
+        )
+
+    else:
+        # ai_tutor, legacy speaking, legacy pronunciation: honest similarity + keyword rubric
+        spoken = (payload.spoken_text or (payload.answers[0] if payload.answers else "")).strip()
+        target = str(content.get("target_text") or content.get("sample_answer") or round_obj.audio_text or "").strip()
+        if not spoken:
+            score_percent = 0
+            coach_feedback = "Speak into the microphone or type your response before submitting."
+        elif module_key == "pronunciation":
+            ratio = SequenceMatcher(None, _norm_words(spoken), _norm_words(target)).ratio()
+            score_percent = max(0, min(100, int(round(ratio * 100))))
+            coach_feedback = (
+                "Crystal-clear speech match! Great rhythm!"
+                if score_percent >= 85
+                else "Good effort! Compare your words against Dino's model sentence and try once more."
+            )
+        else:
+            kws = [str(k).lower() for k in (content.get("keywords") or []) if str(k).strip()]
+            spoken_words = _norm_words(spoken).split()
+            kw_hits = sum(1 for k in kws if k in _norm_words(spoken))
+            sim = SequenceMatcher(None, _norm_words(spoken), _norm_words(target)).ratio() if target else 0.7
+            len_bonus = min(40, len(spoken_words) * 6)
+            kw_score = int((kw_hits / max(1, len(kws))) * 35) if kws else 25
+            score_percent = max(15, min(100, int(round(len_bonus + kw_score + sim * 25))))
+            coach_feedback = (
+                "Great spoken English! Your sentence expresses clear ideas naturally."
+                if score_percent >= round_obj.min_pass_score
+                else "Try using a complete English sentence with more detail from Dino's hint!"
+            )
+
+        feedback_items.append(
+            ModuleRoundItemFeedback(
+                index=0,
+                correct=score_percent >= round_obj.min_pass_score,
+                submitted=spoken or "(no speech recorded)",
+                expected=target,
+                explanation=coach_feedback or str(round_obj.explanation or ""),
+            )
+        )
+
+    passed = score_percent >= round_obj.min_pass_score
+    stars = 3 if score_percent >= 90 else 2 if score_percent >= 75 else 1 if passed else 0
+
+    existing_rec = db.execute(
+        select(StudentModuleRoundRecord).where(
+            StudentModuleRoundRecord.student_id == student_id,
+            StudentModuleRoundRecord.module_key == module_key,
+            StudentModuleRoundRecord.class_scope == round_obj.class_scope,
+            StudentModuleRoundRecord.round_number == round_number,
+        )
+    ).scalar_one_or_none()
+
+    xp_earned = 0
+    coins_earned = 0
+    now = datetime.now(timezone.utc)
+    if existing_rec is None:
+        if passed:
+            xp_earned = round_obj.xp_reward
+            coins_earned = round_obj.coins_reward
+        existing_rec = StudentModuleRoundRecord(
+            student_id=student_id,
+            module_key=module_key,
+            class_scope=round_obj.class_scope,
+            round_number=round_number,
+            status="completed" if passed else "in_progress",
+            best_score_percent=score_percent,
+            latest_score_percent=score_percent,
+            attempts_count=1,
+            stars_earned=stars,
+            xp_awarded=xp_earned,
+            coins_awarded=coins_earned,
+            first_completed_at=now if passed else None,
+        )
+        db.add(existing_rec)
+    else:
+        existing_rec.attempts_count += 1
+        existing_rec.latest_score_percent = score_percent
+        existing_rec.best_score_percent = max(existing_rec.best_score_percent, score_percent)
+        existing_rec.stars_earned = max(existing_rec.stars_earned, stars)
+        if passed:
+            if existing_rec.status != "completed":
+                existing_rec.status = "completed"
+                existing_rec.first_completed_at = existing_rec.first_completed_at or now
+            if existing_rec.xp_awarded == 0:
+                xp_earned = round_obj.xp_reward
+                existing_rec.xp_awarded = xp_earned
+            if existing_rec.coins_awarded == 0:
+                coins_earned = round_obj.coins_reward
+                existing_rec.coins_awarded = coins_earned
+
+    db.flush()
+    progress, _, _ = sync_student_rewards_and_progress(db, student_id, class_level)
+    db.commit()
+
+    next_unlocked = round_number + 1 if (passed and (round_number + 1) in round_map) else None
+    msg = (
+        coach_feedback
+        or (
+            f"Roar-some! Round {round_number} complete with {score_percent}% (+{xp_earned} XP, +{coins_earned} Dino Coins)!"
+            if passed and (xp_earned > 0 or coins_earned > 0)
+            else f"Round {round_number} replayed cleanly with {score_percent}% ({stars} stars)!"
+            if passed
+            else f"Scored {score_percent}%. Reach {round_obj.min_pass_score}% to unlock Round {round_number + 1} — try again!"
+        )
+    )
+
+    return ModuleRoundSubmitResponse(
+        module_key=module_key,
+        round_number=round_number,
+        passed=passed,
+        score_percent=score_percent,
+        stars_earned=stars,
+        xp_earned=xp_earned,
+        coins_earned=coins_earned,
+        next_round_unlocked=next_unlocked,
+        feedback_message=msg,
+        item_feedback=feedback_items,
+        coins_balance=progress.coins_balance,
+        total_xp=progress.total_xp,
+        streak_days=progress.streak_days,
+    )
+
+
+_AI_COACH_CACHE: dict[tuple[Any, ...], ModuleAICoachResponse] = {}
+
+
+class _GeminiModuleCoachPayload(_PydanticBaseModel):
+    hint_text: str = _PydanticField(..., min_length=3)
+    explanation_en: str = _PydanticField(..., min_length=3)
+    explanation_ta: str = _PydanticField(..., min_length=3)
+    improved_answer: str = _PydanticField(default="")
+
+
+def run_module_ai_coach(
+    *,
+    db: Session,
+    class_level: int,
+    module_key: str,
+    payload: ModuleAICoachRequest,
+    settings: Settings,
+) -> ModuleAICoachResponse:
+    """Provide class-adapted bilingual AI Hint, Explanation, Grammar Improvement, or Summary Feedback with cache & fallback."""
+    ensure_module_rounds_seeded(db)
+    band = class_band_for_level(class_level)
+    cacheable = payload.action in {"hint", "explain"} and not payload.student_answer.strip()
+    cache_key = (
+        module_key,
+        payload.round_number,
+        payload.question_index,
+        payload.action,
+        band,
+        payload.language,
+    )
+    if cacheable and cache_key in _AI_COACH_CACHE:
+        cached = _AI_COACH_CACHE[cache_key]
+        return ModuleAICoachResponse(
+            action=cached.action,
+            hint_text=cached.hint_text,
+            explanation_en=cached.explanation_en,
+            explanation_ta=cached.explanation_ta,
+            improved_answer=cached.improved_answer,
+            is_ai_available=cached.is_ai_available,
+            engine_source=f"{cached.engine_source}:cached" if "cached" not in cached.engine_source else cached.engine_source,
+        )
+
+    # Pull ground-truth catalog metadata from DB for the question so we never hallucinate unrelated facts
+    pub_rounds = _effective_rounds_for_student(db, module_key, class_level, published_only=True)
+    target_round = next((r for r in pub_rounds if r.round_number == payload.round_number), None)
+    q_meta: dict[str, Any] = {}
+    passage_str = payload.passage_text.strip()
+    if target_round:
+        content = _select_content_for_class(target_round, class_level)
+        if not passage_str and isinstance(content.get("passage"), str):
+            passage_str = str(content["passage"])
+        items = content.get("items")
+        if isinstance(items, list) and 0 <= payload.question_index < len(items):
+            q_meta = dict(items[payload.question_index])
+
+    catalog_hint = str(q_meta.get("hint") or target_round.explanation if target_round else "Read each clue carefully.")
+    catalog_exp_en = str(q_meta.get("explanation") or (target_round.explanation if target_round else ""))
+    catalog_exp_ta = str(q_meta.get("tamil_explanation") or catalog_exp_en)
+    expected_ans = payload.expected_answer or str(q_meta.get("answer") or "")
+    student_ans = " ".join(payload.student_answer.strip().split())
+
+    # Build deterministic local coach response first
+    improved_local = expected_ans
+    if module_key == "reading" and payload.action == "summary_feedback":
+        sub_words = _norm_words(student_ans).split()
+        kws = [str(k).lower() for k in (q_meta.get("keywords") or []) if str(k).strip()]
+        hits = [k for k in kws if k in _norm_words(student_ans)]
+        if len(sub_words) >= 6 and (hits or not kws):
+            catalog_exp_en = (
+                f"Good passage summary ({len(sub_words)} words)! You captured key ideas"
+                + (f": {', '.join(hits[:3])}." if hits else ".")
+            )
+            catalog_exp_ta = f"நல்ல சுருக்கம் ({len(sub_words)} சொற்கள்)! பகுதியின் முக்கியக் கருத்துகளைச் சரியாக எழுதியுள்ளீர்கள்."
+        else:
+            catalog_exp_en = (
+                f"Your summary has {len(sub_words)} words. Aim for at least 6 words mentioning core events from the passage"
+                + (f" such as {', '.join(kws[:3])}." if kws else ".")
+            )
+            catalog_exp_ta = "குறைந்தது 6 சொற்களுக்கு மேல் பகுதியின் முக்கியச் சொற்களைப் பயன்படுத்திச் சுருக்கம் எழுதுங்கள்."
+    elif module_key == "vocabulary" and q_meta:
+        w = str(q_meta.get("word") or payload.word or "")
+        syn = ", ".join(q_meta.get("synonyms") or [])
+        ant = ", ".join(q_meta.get("antonyms") or [])
+        mta = str(q_meta.get("meaning_ta") or "")
+        ex = str(q_meta.get("example_sentence") or "")
+        if w:
+            details = []
+            if syn:
+                details.append(f"Synonyms: {syn}")
+            if ant:
+                details.append(f"Antonyms: {ant}")
+            if ex:
+                details.append(f"Example: {ex}")
+            improved_local = " | ".join(details) if details else expected_ans
+            if mta:
+                catalog_exp_ta = f"{w} ({mta}) — {catalog_exp_ta}"
+
+    local_resp = ModuleAICoachResponse(
+        action=payload.action,
+        hint_text=catalog_hint or "Focus carefully on context and sentence clues.",
+        explanation_en=catalog_exp_en or f"Expected answer: {expected_ans}",
+        explanation_ta=catalog_exp_ta or f"சரியான விடை: {expected_ans}",
+        improved_answer=improved_local,
+        is_ai_available=False,
+        engine_source="dinospeak-local-coach",
+    )
+
+    if not settings.GEMINI_API_KEY:
+        return local_resp
+
+    module_focus = {
+        "grammar": "grammar rule, tense/agreement correction, and clear improved sentence example",
+        "vocabulary": "word meaning, natural context example, and synonym/antonym relationship",
+        "reading": "passage-grounded comprehension clue or summary improvement (ONLY using facts present in the passage!)",
+    }.get(module_key, "clear English guidance")
+
+    prompt = (
+        f"You are DinoSpeak's AI Coach helping a Class {class_level} student in '{module_key}'.\n"
+        f"Requested action: {payload.action}.\n"
+        f"Focus on: {module_focus}.\n"
+        "Never include student personal details. Never invent facts outside the provided passage or question.\n"
+        f"Question: {payload.question_text or q_meta.get('question', '')}\n"
+        + (f"Passage:\n{passage_str}\n" if passage_str else "")
+        + (f"Word: {payload.word or q_meta.get('word', '')}\n" if (payload.word or q_meta.get("word")) else "")
+        + (f"Student Answer: {student_ans}\n" if student_ans else "")
+        + (f"Verified Reference Answer: {expected_ans}\n" if payload.action != "hint" and expected_ans else "")
+        + "\nReturn strict JSON with keys:\n"
+        '- "hint_text": helpful gentle hint WITHOUT giving away the answer if action is hint\n'
+        '- "explanation_en": crisp 1-2 sentence English explanation appropriate for Class ' + str(class_level) + "\n"
+        '- "explanation_ta": crisp natural Tamil (தமிழ்) translation/explanation\n'
+        '- "improved_answer": refined sentence example, word usage tip, or concise summary note'
+    )
+    res = call_gemini_generate_content(
+        api_key=settings.GEMINI_API_KEY,
+        model=settings.GEMINI_MODEL,
+        max_rpm=settings.GEMINI_MAX_RPM,
+        payload={
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.25},
+        },
+        timeout=15.0,
+    )
+    if res.ok and res.text:
+        try:
+            parsed = _GeminiModuleCoachPayload.model_validate(parse_gemini_json(res.text))
+            resolved = res.model_used or settings.GEMINI_MODEL
+            ai_resp = ModuleAICoachResponse(
+                action=payload.action,
+                hint_text=parsed.hint_text,
+                explanation_en=parsed.explanation_en,
+                explanation_ta=parsed.explanation_ta,
+                improved_answer=parsed.improved_answer or improved_local,
+                is_ai_available=True,
+                engine_source=f"gemini:{resolved}",
+            )
+            if cacheable:
+                _AI_COACH_CACHE[cache_key] = ai_resp
+            return ai_resp
+        except Exception:
+            pass
+    return local_resp

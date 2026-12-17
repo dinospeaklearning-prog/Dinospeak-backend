@@ -1,0 +1,40 @@
+from fastapi import APIRouter
+
+from app.api.v1.academy_admin import router as academy_admin_router
+from app.api.v1.academy_student import router as academy_student_router
+from app.api.v1.admin import router as admin_router
+from app.api.v1.admin_adventure import router as admin_adventure_router
+from app.api.v1.admin_engagement import router as admin_engagement_router
+from app.api.v1.admin_fun_zone import router as admin_fun_zone_router
+from app.api.v1.admin_learning import router as admin_learning_router
+from app.api.v1.admin_rounds import router as admin_rounds_router
+from app.api.v1.admin_study import router as admin_study_router
+from app.api.v1.health import router as health_router
+from app.api.v1.student_adventure import router as student_adventure_router
+from app.api.v1.student_fun_zone import router as student_fun_zone_router
+from app.api.v1.student_games import router as student_games_router
+from app.api.v1.student_learning import router as student_learning_router
+from app.api.v1.student_modules import router as student_modules_router
+from app.api.v1.student_notes import router as student_notes_router
+from app.api.v1.student_speaking import router as student_speaking_router
+from app.api.v1.students import router as students_router
+
+api_v1_router = APIRouter()
+api_v1_router.include_router(health_router)
+api_v1_router.include_router(students_router)
+api_v1_router.include_router(admin_router)
+api_v1_router.include_router(admin_adventure_router)
+api_v1_router.include_router(admin_rounds_router)
+api_v1_router.include_router(admin_study_router)
+api_v1_router.include_router(admin_learning_router)
+api_v1_router.include_router(admin_engagement_router)
+api_v1_router.include_router(admin_fun_zone_router)
+api_v1_router.include_router(student_notes_router)
+api_v1_router.include_router(student_learning_router)
+api_v1_router.include_router(student_speaking_router)
+api_v1_router.include_router(student_adventure_router)
+api_v1_router.include_router(student_fun_zone_router)
+api_v1_router.include_router(academy_admin_router)
+api_v1_router.include_router(academy_student_router)
+api_v1_router.include_router(student_games_router)
+api_v1_router.include_router(student_modules_router)
