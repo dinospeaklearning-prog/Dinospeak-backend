@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 import os
+import secrets
 import threading
 from typing import Any
 from uuid import uuid4
@@ -14,12 +15,64 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
-from app.db.session import get_db
-from app.models.admin import AdminAccount, AdminSession
+from app.db.session import SessionLocal, get_db
+from app.models.admin import AdminAccount, AdminSession, SystemRuntimeSecret
 
 bearer_scheme = HTTPBearer(auto_error=False)
 _REVOKED_LOCK = threading.Lock()
 _REVOKED_JTIS: set[str] = set()
+_SECRET_LOCK = threading.Lock()
+_SHARED_SECRET_CACHE: str = ""
+_FALLBACK_RUNTIME_SECRET: str = ""
+
+
+def get_signing_secret(settings: Settings) -> str:
+    """Return explicit AUTH_SECRET_KEY or a shared secret persisted in PostgreSQL."""
+    explicit = (settings.AUTH_SECRET_KEY or "").strip()
+    if explicit:
+        return explicit
+    global _SHARED_SECRET_CACHE, _FALLBACK_RUNTIME_SECRET
+    if _SHARED_SECRET_CACHE:
+        return _SHARED_SECRET_CACHE
+    with _SECRET_LOCK:
+        if _SHARED_SECRET_CACHE:
+            return _SHARED_SECRET_CACHE
+        try:
+            with SessionLocal() as db:
+                row = db.execute(
+                    select(SystemRuntimeSecret).where(
+                        SystemRuntimeSecret.secret_key == "auth_signing_secret"
+                    )
+                ).scalar_one_or_none()
+                if row and row.secret_value:
+                    _SHARED_SECRET_CACHE = row.secret_value
+                    return _SHARED_SECRET_CACHE
+                candidate = secrets.token_urlsafe(48)
+                try:
+                    db.add(
+                        SystemRuntimeSecret(
+                            secret_key="auth_signing_secret",
+                            secret_value=candidate,
+                        )
+                    )
+                    db.commit()
+                    _SHARED_SECRET_CACHE = candidate
+                    return _SHARED_SECRET_CACHE
+                except Exception:
+                    db.rollback()
+                    reread = db.execute(
+                        select(SystemRuntimeSecret).where(
+                            SystemRuntimeSecret.secret_key == "auth_signing_secret"
+                        )
+                    ).scalar_one_or_none()
+                    if reread and reread.secret_value:
+                        _SHARED_SECRET_CACHE = reread.secret_value
+                        return _SHARED_SECRET_CACHE
+        except Exception:
+            pass
+        if not _FALLBACK_RUNTIME_SECRET:
+            _FALLBACK_RUNTIME_SECRET = secrets.token_urlsafe(32)
+        return _FALLBACK_RUNTIME_SECRET
 
 
 def hash_password(password: str, iterations: int = 200_000) -> str:
@@ -113,8 +166,9 @@ def _sign_payload_with_meta(
         "utf-8"
     )
     payload_segment = _b64url_encode(payload_bytes)
+    secret = get_signing_secret(settings)
     signature = hmac.new(
-        settings.AUTH_SECRET_KEY.encode("utf-8"),
+        secret.encode("utf-8"),
         payload_segment.encode("ascii"),
         hashlib.sha256,
     ).digest()
@@ -266,8 +320,9 @@ def decode_verified_token(token: str, settings: Settings) -> dict[str, Any]:
         raise unauthorized
 
     payload_segment, signature_segment = parts
+    secret = get_signing_secret(settings)
     expected_sig = hmac.new(
-        settings.AUTH_SECRET_KEY.encode("utf-8"),
+        secret.encode("utf-8"),
         payload_segment.encode("ascii"),
         hashlib.sha256,
     ).digest()

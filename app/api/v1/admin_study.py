@@ -20,7 +20,6 @@ from fastapi import (
     UploadFile,
     status,
 )
-import pymupdf as fitz
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -59,9 +58,7 @@ from app.services.ai_notes import (
     run_smart_notes_pipeline,
     verify_heading_coverage,
 )
-from app.services.notes_verifier import auto_fix_detected_issues, verify_smart_notes
-from app.services.pdf_exporter import render_handwritten_notebook_pdf
-from app.services.pdf_extractor import extract_pdf_with_pymupdf, save_rendered_page_images
+from app.services.blob_storage import load_material_blob_bytes, save_material_blob
 from app.services.study_catalog import ensure_board_subjects_seeded
 
 logger = logging.getLogger("dinospeak.admin_study")
@@ -72,6 +69,8 @@ _active_material_jobs: set[int] = set()
 
 
 def _count_pdf_pages(pdf_bytes: bytes) -> int:
+    import pymupdf as fitz
+
     with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
         return max(1, int(doc.page_count))
 
@@ -80,10 +79,25 @@ def _save_pdf_bytes_and_count(
     pdf_bytes: bytes,
     directory: Path,
     filename: str,
+    *,
+    db: Session | None = None,
+    material_id: int | None = None,
+    blob_kind: str | None = None,
 ) -> int:
-    directory.mkdir(parents=True, exist_ok=True)
-    target = directory / filename
-    target.write_bytes(pdf_bytes)
+    if db is not None and material_id is not None and blob_kind:
+        save_material_blob(
+            db,
+            material_id=material_id,
+            blob_kind=blob_kind,
+            filename=filename,
+            file_bytes=pdf_bytes,
+            local_dir=directory,
+        )
+    else:
+        directory.mkdir(parents=True, exist_ok=True)
+        target = directory / filename
+        target.write_bytes(file_bytes := pdf_bytes)
+        _ = file_bytes
     return _count_pdf_pages(pdf_bytes)
 
 
@@ -144,6 +158,8 @@ def _run_and_save_verification(
     pdf_bytes: bytes | None,
     settings: Settings,
 ) -> tuple[dict[str, Any], str, str]:
+    from app.services.notes_verifier import verify_smart_notes
+
     material.is_fallback_only = (material.ai_engine_used or "").lower().startswith("local")
     report, v_status, v_summary = verify_smart_notes(
         material=material,
@@ -197,6 +213,8 @@ def _refresh_generated_pdf_and_coverage(
     material.heading_coverage_percent = coverage_pct
     material.missing_topics = missing_topics
 
+    from app.services.pdf_exporter import render_handwritten_notebook_pdf
+
     pdf_bytes = render_handwritten_notebook_pdf(
         material=material,
         subject=subject,
@@ -206,7 +224,14 @@ def _refresh_generated_pdf_and_coverage(
     old_generated = material.generated_pdf_filename
     new_filename = f"mat_{material.id}_v{int(time.time() * 1000)}.pdf"
     gen_dir = Path(settings.GENERATED_PDF_DIR)
-    gen_pages = _save_pdf_bytes_and_count(pdf_bytes, gen_dir, new_filename)
+    gen_pages = _save_pdf_bytes_and_count(
+        pdf_bytes,
+        gen_dir,
+        new_filename,
+        db=db,
+        material_id=material.id,
+        blob_kind="generated_pdf",
+    )
 
     if old_generated and old_generated != new_filename:
         (gen_dir / old_generated).unlink(missing_ok=True)
@@ -250,6 +275,8 @@ def _sync_published_snapshot(
         material.published_at = None
         return
 
+    from app.services.pdf_exporter import render_handwritten_notebook_pdf
+
     pdf_bytes = render_handwritten_notebook_pdf(
         material=material,
         subject=subject,
@@ -259,7 +286,14 @@ def _sync_published_snapshot(
     next_version = (material.published_version or 0) + 1
     pub_filename = f"mat_{material.id}_pub_v{next_version}.pdf"
     pub_dir = Path(settings.PUBLISHED_PDF_DIR)
-    pub_pages = _save_pdf_bytes_and_count(pdf_bytes, pub_dir, pub_filename)
+    pub_pages = _save_pdf_bytes_and_count(
+        pdf_bytes,
+        pub_dir,
+        pub_filename,
+        db=db,
+        material_id=material.id,
+        blob_kind="published_pdf",
+    )
 
     old_pub = material.published_pdf_filename
     if old_pub and old_pub != pub_filename:
@@ -514,12 +548,21 @@ def _generate_and_persist_notes(
     stored_path = Path(settings.UPLOAD_DIR) / material.stored_filename
 
     # Refresh headings cleanly from source PDF when regenerating OR upgrading noisy legacy headings
-    if stored_path.is_file() and (
+    uploaded_bytes = load_material_blob_bytes(
+        db,
+        material_id=material.id,
+        blob_kind="uploaded_pdf",
+        filename=material.stored_filename,
+        local_dir=Path(settings.UPLOAD_DIR),
+    )
+    if uploaded_bytes and (
         not reuse_chunk_cache
         or not material.extracted_pages
         or (material.total_headings_count or 0) > 60
     ):
-        extraction = extract_pdf_with_pymupdf(stored_path.read_bytes())
+        from app.services.pdf_extractor import extract_pdf_with_pymupdf
+
+        extraction = extract_pdf_with_pymupdf(uploaded_bytes)
         material.page_count = extraction.page_count
         material.extracted_text = extraction.combined_text
         material.is_scanned_pdf = extraction.is_scanned_pdf
@@ -625,6 +668,8 @@ def _generate_and_persist_notes(
 
     db.flush()
 
+    from app.services.pdf_exporter import render_handwritten_notebook_pdf
+
     pdf_bytes = render_handwritten_notebook_pdf(
         material=material,
         subject=subject,
@@ -634,7 +679,14 @@ def _generate_and_persist_notes(
     old_generated = material.generated_pdf_filename
     new_filename = f"mat_{material.id}_v{int(time.time() * 1000)}.pdf"
     gen_dir = Path(settings.GENERATED_PDF_DIR)
-    gen_pages = _save_pdf_bytes_and_count(pdf_bytes, gen_dir, new_filename)
+    gen_pages = _save_pdf_bytes_and_count(
+        pdf_bytes,
+        gen_dir,
+        new_filename,
+        db=db,
+        material_id=material.id,
+        blob_kind="generated_pdf",
+    )
     if old_generated and old_generated != new_filename:
         (gen_dir / old_generated).unlink(missing_ok=True)
 
@@ -774,6 +826,8 @@ async def upload_study_material(
         )
 
     try:
+        from app.services.pdf_extractor import extract_pdf_with_pymupdf, save_rendered_page_images
+
         extraction = extract_pdf_with_pymupdf(file_bytes)
     except ValueError as exc:
         raise HTTPException(
@@ -824,6 +878,16 @@ async def upload_study_material(
     db.add(material)
     db.commit()
     db.refresh(material)
+
+    save_material_blob(
+        db,
+        material_id=material.id,
+        blob_kind="uploaded_pdf",
+        filename=stored_filename,
+        file_bytes=file_bytes,
+        local_dir=upload_dir,
+    )
+    db.commit()
 
     if extraction.rendered_page_count > 0:
         save_rendered_page_images(
@@ -1192,9 +1256,17 @@ def retry_material_pipeline(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Study material not found.")
 
     material, _, _ = row
-    stored_path = Path(settings.UPLOAD_DIR) / material.stored_filename
-    if stored_path.exists():
-        extraction = extract_pdf_with_pymupdf(stored_path.read_bytes())
+    uploaded_bytes = load_material_blob_bytes(
+        db,
+        material_id=material.id,
+        blob_kind="uploaded_pdf",
+        filename=material.stored_filename,
+        local_dir=Path(settings.UPLOAD_DIR),
+    )
+    if uploaded_bytes:
+        from app.services.pdf_extractor import extract_pdf_with_pymupdf, save_rendered_page_images
+
+        extraction = extract_pdf_with_pymupdf(uploaded_bytes)
         material.page_count = extraction.page_count
         material.extracted_text = extraction.combined_text
         material.is_scanned_pdf = extraction.is_scanned_pdf
@@ -1315,6 +1387,8 @@ def fix_material_issues_endpoint(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Study material not found.")
     material, subject, chapter = row
     try:
+        from app.services.notes_verifier import auto_fix_detected_issues
+
         updated_notes, _, _, _ = auto_fix_detected_issues(
             db=db,
             material=material,
@@ -1407,20 +1481,32 @@ def export_admin_handwritten_pdf(
     safe_name = f"DinoSpeak_Class{material.class_level}_Ch{chapter.chapter_number}_SmartNotes.pdf"
     disposition = "inline" if inline else "attachment"
 
-    if published_only and material.published_pdf_filename:
-        pub_path = Path(settings.PUBLISHED_PDF_DIR) / material.published_pdf_filename
-        if pub_path.exists():
+    if published_only:
+        pub_bytes = load_material_blob_bytes(
+            db,
+            material_id=material.id,
+            blob_kind="published_pdf",
+            filename=material.published_pdf_filename,
+            local_dir=Path(settings.PUBLISHED_PDF_DIR),
+        )
+        if pub_bytes:
             return Response(
-                content=pub_path.read_bytes(),
+                content=pub_bytes,
                 media_type="application/pdf",
                 headers={"Content-Disposition": f'{disposition}; filename="{safe_name}"'},
             )
 
-    if not published_only and material.generated_pdf_filename:
-        gen_path = Path(settings.GENERATED_PDF_DIR) / material.generated_pdf_filename
-        if gen_path.exists():
+    if not published_only:
+        gen_bytes = load_material_blob_bytes(
+            db,
+            material_id=material.id,
+            blob_kind="generated_pdf",
+            filename=material.generated_pdf_filename,
+            local_dir=Path(settings.GENERATED_PDF_DIR),
+        )
+        if gen_bytes:
             return Response(
-                content=gen_path.read_bytes(),
+                content=gen_bytes,
                 media_type="application/pdf",
                 headers={"Content-Disposition": f'{disposition}; filename="{safe_name}"'},
             )
@@ -1439,6 +1525,8 @@ def export_admin_handwritten_pdf(
             detail="No notes available to export for this study material.",
         )
 
+    from app.services.pdf_exporter import render_handwritten_notebook_pdf
+
     pdf_bytes = render_handwritten_notebook_pdf(
         material=material,
         subject=subject,
@@ -1447,7 +1535,14 @@ def export_admin_handwritten_pdf(
     )
     if not published_only:
         new_name = f"mat_{material.id}_v{int(time.time() * 1000)}.pdf"
-        pages = _save_pdf_bytes_and_count(pdf_bytes, Path(settings.GENERATED_PDF_DIR), new_name)
+        pages = _save_pdf_bytes_and_count(
+            pdf_bytes,
+            Path(settings.GENERATED_PDF_DIR),
+            new_name,
+            db=db,
+            material_id=material.id,
+            blob_kind="generated_pdf",
+        )
         material.generated_pdf_filename = new_name
         material.generated_page_count = pages
         db.commit()

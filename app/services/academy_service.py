@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_runtime_storage_root, get_settings
+from app.core.security import get_signing_secret
 from app.models.academy import (
     AcademyAssignment,
     AcademyClass,
@@ -38,7 +39,7 @@ ACADEMY_MATERIALS_DIR = (ACADEMY_STORAGE_DIR / "materials").resolve()
 
 
 def _sign_payload(raw_json: str) -> str:
-    secret = get_settings().AUTH_SECRET_KEY.encode("utf-8")
+    secret = get_signing_secret(get_settings()).encode("utf-8")
     sig = hmac.new(secret, raw_json.encode("utf-8"), hashlib.sha256).digest()
     payload_b64 = base64.urlsafe_b64encode(raw_json.encode("utf-8")).decode("ascii").rstrip("=")
     sig_b64 = base64.urlsafe_b64encode(sig).decode("ascii").rstrip("=")
@@ -50,7 +51,7 @@ def _verify_payload(token: str) -> dict[str, Any] | None:
         p_b64, s_b64 = token.split(".", 1)
         pad_p = p_b64 + "=" * (-len(p_b64) % 4)
         raw_json = base64.urlsafe_b64decode(pad_p).decode("utf-8")
-        secret = get_settings().AUTH_SECRET_KEY.encode("utf-8")
+        secret = get_signing_secret(get_settings()).encode("utf-8")
         expected_sig = base64.urlsafe_b64encode(
             hmac.new(secret, raw_json.encode("utf-8"), hashlib.sha256).digest()
         ).decode("ascii").rstrip("=")

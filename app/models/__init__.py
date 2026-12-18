@@ -10,7 +10,7 @@ from app.models.academy import (
     AcademyVideoProgress,
     AcademyXpTransaction,
 )
-from app.models.admin import AdminAccount, AdminSession
+from app.models.admin import AdminAccount, AdminSession, SystemRuntimeSecret
 from app.models.adventure import (
     AdventureRound,
     StudentAdventureMilestone,
@@ -42,11 +42,12 @@ from app.models.rewards import (
 )
 from app.models.speaking import SpeakingAttempt, SpeakingConversationMessage
 from app.models.student import Student
-from app.models.study import AIStudyNote, Chapter, StudyMaterial, Subject
+from app.models.study import AIStudyNote, Chapter, StudyMaterial, StudyMaterialBlob, Subject
 
 __all__ = [
     "AdminAccount",
     "AdminSession",
+    "SystemRuntimeSecret",
     "AcademyClass",
     "AcademyClassEntitlement",
     "AcademyXpTransaction",
@@ -66,6 +67,7 @@ __all__ = [
     "Subject",
     "Chapter",
     "StudyMaterial",
+    "StudyMaterialBlob",
     "AIStudyNote",
     "LearningTopic",
     "TopicQuizQuestion",

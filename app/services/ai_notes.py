@@ -7,8 +7,6 @@ import re
 from typing import Any, Callable
 
 from pydantic import BaseModel, Field
-from sumy.parsers.plaintext import PlaintextParser
-from sumy.summarizers.lex_rank import LexRankSummarizer
 
 from app.core.config import Settings
 from app.schemas.study import (
@@ -110,6 +108,9 @@ def _lexrank_important_sentences(text: str, count: int = 3) -> list[str]:
         return sentences
 
     try:
+        from sumy.parsers.plaintext import PlaintextParser
+        from sumy.summarizers.lex_rank import LexRankSummarizer
+
         parser = PlaintextParser.from_string(" ".join(sentences), _OfflineSumyTokenizer())
         summarizer = LexRankSummarizer()
         ranked = [

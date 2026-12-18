@@ -2,7 +2,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-import pymupdf as fitz
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -39,8 +38,8 @@ from app.schemas.study import (
     StudentPublishedNoteOut,
     StudentSubjectRef,
 )
+from app.services.blob_storage import load_material_blob_bytes, save_material_blob
 from app.services.games_service import sync_student_rewards_and_progress
-from app.services.pdf_exporter import render_handwritten_notebook_pdf
 
 router = APIRouter(prefix="/student", tags=["student-notes"])
 
@@ -110,6 +109,54 @@ def student_access(
         location=student.location or "",
         account_status=student.account_status,
         last_login_at=student.last_login_at,
+    )
+
+
+@router.post(
+    "/refresh",
+    response_model=StudentAccessResponse,
+    summary="Silently renew an active student session token without requiring re-login",
+)
+def student_refresh_session(
+    remember_me: bool | None = Query(default=None),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    student: dict[str, Any] = Depends(require_student),
+) -> StudentAccessResponse:
+    student_id = int(student["student_id"])
+    row = db.execute(select(Student).where(Student.id == student_id)).scalar_one_or_none()
+    if row is None or (row.account_status or "active") != "active":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Student account is unavailable or inactive.",
+        )
+
+    keep_long = remember_me
+    if keep_long is None:
+        exp = int(student.get("exp") or 0)
+        iat = int(student.get("iat") or 0)
+        keep_long = (exp - iat) >= 7 * 24 * 3600
+
+    expires_minutes = 30 * 24 * 60 if keep_long else None
+    token, expires_in = create_student_access_token(
+        student_id=row.id,
+        class_level=row.class_level,
+        full_name=row.full_name,
+        settings=settings,
+        expires_minutes=expires_minutes,
+    )
+    return StudentAccessResponse(
+        access_token=token,
+        expires_in=expires_in,
+        student_id=row.id,
+        student_name=row.full_name,
+        email=row.email,
+        phone_number=row.phone_number,
+        class_level=row.class_level,
+        class_label=f"Class {row.class_level}",
+        location=row.location or "",
+        account_status=row.account_status,
+        last_login_at=row.last_login_at,
     )
 
 
@@ -479,23 +526,57 @@ def get_student_published_notes(
 
 
 def _resolve_published_smart_notes_pdf(
+    db: Session,
     material: StudyMaterial,
     subject: Subject,
     chapter: Chapter,
     notes: list[AIStudyNote],
     settings: Settings,
 ) -> bytes:
-    """Return frozen published Smart Notes PDF bytes; fall back cleanly for legacy materials."""
-    if material.published_pdf_filename:
-        pub_path = Path(settings.PUBLISHED_PDF_DIR) / material.published_pdf_filename
-        if pub_path.is_file():
-            return pub_path.read_bytes()
-    return render_handwritten_notebook_pdf(
+    """Return frozen published Smart Notes PDF bytes from cache/DB; render & persist once for legacy rows."""
+    pub_dir = Path(settings.PUBLISHED_PDF_DIR)
+    cached = load_material_blob_bytes(
+        db,
+        material_id=material.id,
+        blob_kind="published_pdf",
+        filename=material.published_pdf_filename,
+        local_dir=pub_dir,
+    )
+    if cached:
+        return cached
+
+    from app.services.pdf_exporter import render_handwritten_notebook_pdf
+
+    rendered = render_handwritten_notebook_pdf(
         material=material,
         subject=subject,
         chapter=chapter,
         notes=notes,
     )
+    fallback_name = (
+        material.published_pdf_filename
+        or f"mat_{material.id}_pub_v{material.published_version or 1}.pdf"
+    )
+    try:
+        save_material_blob(
+            db,
+            material_id=material.id,
+            blob_kind="published_pdf",
+            filename=fallback_name,
+            file_bytes=rendered,
+            local_dir=pub_dir,
+        )
+        if not material.published_pdf_filename:
+            material.published_pdf_filename = fallback_name
+        db.commit()
+    except Exception:
+        db.rollback()
+        try:
+            pub_dir.mkdir(parents=True, exist_ok=True)
+            (pub_dir / fallback_name).write_bytes(rendered)
+        except OSError:
+            pass
+    return rendered
 
 
 @router.get(
@@ -514,8 +595,10 @@ def get_student_pdf_viewer_info(
         db, student_class, material_id
     )
     pdf_bytes = _resolve_published_smart_notes_pdf(
-        material, subject, chapter, notes, settings
+        db, material, subject, chapter, notes, settings
     )
+    import pymupdf as fitz
+
     with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
         page_count = doc.page_count
 
@@ -555,8 +638,9 @@ def render_student_viewer_page(
         db, student_class, material_id
     )
     source_bytes = _resolve_published_smart_notes_pdf(
-        material, subject, chapter, notes, settings
+        db, material, subject, chapter, notes, settings
     )
+    import pymupdf as fitz
 
     with fitz.open(stream=source_bytes, filetype="pdf") as doc:
         if page_number < 1 or page_number > doc.page_count:
@@ -592,7 +676,7 @@ def download_student_handwritten_pdf(
         db, student_class, material_id
     )
     pdf_bytes = _resolve_published_smart_notes_pdf(
-        material, subject, chapter, notes, settings
+        db, material, subject, chapter, notes, settings
     )
     safe_name = f"DinoSpeak_Class{student_class}_Ch{chapter.chapter_number}_HandwrittenNotes.pdf"
     return Response(

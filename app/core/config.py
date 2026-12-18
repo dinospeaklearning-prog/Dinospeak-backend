@@ -1,7 +1,6 @@
 from functools import lru_cache
 import os
 from pathlib import Path
-import secrets
 from typing import Literal
 
 from pydantic import field_validator
@@ -96,10 +95,8 @@ class Settings(BaseSettings):
 
     @field_validator("AUTH_SECRET_KEY", mode="after")
     @classmethod
-    def ensure_dev_secret(cls, value: str) -> str:
-        if value:
-            return value
-        return secrets.token_urlsafe(32)
+    def normalize_secret(cls, value: str) -> str:
+        return (value or "").strip()
 
 
 @lru_cache

@@ -10,7 +10,6 @@ import re
 from pathlib import Path
 from typing import Any
 
-import pymupdf as fitz
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
@@ -22,9 +21,8 @@ from app.services.ai_notes import (
     _sort_drafts_in_textbook_order,
     StickyNoteDraft,
 )
+from app.services.blob_storage import load_material_blob_bytes, save_material_blob
 from app.services.gemini_client import call_gemini_generate_content, parse_gemini_json
-from app.services.pdf_exporter import render_handwritten_notebook_pdf
-from app.services.pdf_extractor import extract_pdf_with_pymupdf
 
 _RAW_LATEX_RE = re.compile(r"\\(?:frac|sqrt|times|cdot|vec|text|mathrm|alpha|beta|gamma|theta|Delta)\b")
 _REPLACEMENT_CHAR_RE = re.compile(r"[\ufffd\u25af]")
@@ -233,6 +231,8 @@ def verify_smart_notes(
     pdf_render_errors: list[str] = []
     if generated_pdf_bytes:
         try:
+            import pymupdf as fitz
+
             doc = fitz.open(stream=generated_pdf_bytes, filetype="pdf")
             pdf_page_count = doc.page_count
             for idx in range(pdf_page_count):
@@ -670,12 +670,20 @@ def auto_fix_detected_issues(
     Re-renders the draft PDF (never altering published snapshots) and re-verifies automatically.
     """
     # Refresh column-aware extraction metadata if original PDF is present and exercise tags are missing
-    orig_pdf_path = uploaded_pdf_dir / material.stored_filename
-    if orig_pdf_path.is_file() and (
+    orig_pdf_bytes = load_material_blob_bytes(
+        db,
+        material_id=material.id,
+        blob_kind="uploaded_pdf",
+        filename=material.stored_filename,
+        local_dir=uploaded_pdf_dir,
+    )
+    if orig_pdf_bytes and (
         not material.extracted_pages
         or not any("exercises" in p for p in (material.extracted_pages or []))
     ):
-        extracted = extract_pdf_with_pymupdf(orig_pdf_path.read_bytes())
+        from app.services.pdf_extractor import extract_pdf_with_pymupdf
+
+        extracted = extract_pdf_with_pymupdf(orig_pdf_bytes)
         if extracted.combined_text.strip():
             material.extracted_text = extracted.combined_text
             material.extracted_pages = [p.to_metadata_dict() for p in extracted.pages]
@@ -777,6 +785,8 @@ def auto_fix_detected_issues(
     rows = ordered_rows
 
     # 3. Run initial check to see if targeted gap-repair is needed for missing pages/exercises/formulas
+    from app.services.pdf_exporter import render_handwritten_notebook_pdf
+
     pdf_bytes = render_handwritten_notebook_pdf(material=material, subject=subject, chapter=chapter, notes=rows)
     pre_report, _, _ = verify_smart_notes(
         material=material,
@@ -877,19 +887,27 @@ def auto_fix_detected_issues(
                 db.flush()
 
     # Final render & verification
+    import time
+
+    import pymupdf as fitz
+
     final_pdf_bytes = render_handwritten_notebook_pdf(
         material=material,
         subject=subject,
         chapter=chapter,
         notes=rows,
     )
-    import time
 
     old_generated = material.generated_pdf_filename
     out_name = f"mat_{material.id}_v{int(time.time() * 1000)}.pdf"
-    generated_pdf_dir.mkdir(parents=True, exist_ok=True)
-    out_path = generated_pdf_dir / out_name
-    out_path.write_bytes(final_pdf_bytes)
+    save_material_blob(
+        db,
+        material_id=material.id,
+        blob_kind="generated_pdf",
+        filename=out_name,
+        file_bytes=final_pdf_bytes,
+        local_dir=generated_pdf_dir,
+    )
     if old_generated and old_generated != out_name:
         (generated_pdf_dir / old_generated).unlink(missing_ok=True)
     material.generated_pdf_filename = out_name

@@ -6,6 +6,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Integer,
+    LargeBinary,
     SmallInteger,
     String,
     Text,
@@ -274,3 +275,33 @@ class AIStudyNote(Base):
     )
 
     material: Mapped["StudyMaterial"] = relationship(back_populates="notes")
+
+
+class StudyMaterialBlob(Base):
+    """Private PostgreSQL binary storage for uploaded, generated, and published PDFs across serverless hosts."""
+
+    __tablename__ = "study_material_blobs"
+    __table_args__ = (
+        UniqueConstraint(
+            "material_id",
+            "blob_kind",
+            name="uq_study_material_blobs_material_kind",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    material_id: Mapped[int] = mapped_column(
+        ForeignKey("study_materials.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    blob_kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    content_type: Mapped[str] = mapped_column(
+        String(80), nullable=False, server_default="application/pdf", default="application/pdf"
+    )
+    file_bytes: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )

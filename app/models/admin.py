@@ -82,3 +82,18 @@ class AdminSession(Base):
     )
 
     admin: Mapped[AdminAccount] = relationship(back_populates="sessions")
+
+
+class SystemRuntimeSecret(Base):
+    """Shared database-persisted runtime secrets across stateless serverless instances."""
+
+    __tablename__ = "system_runtime_secrets"
+
+    secret_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    secret_value: Mapped[str] = mapped_column(String(255), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )

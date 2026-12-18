@@ -4,8 +4,6 @@ import re
 from statistics import median
 from typing import Any
 
-import pymupdf as fitz
-
 MULTI_SPACE_RE = re.compile(r"[ \t\u00a0\u2000-\u200b\ufeff]+")
 CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 MULTI_NEWLINE_RE = re.compile(r"\n{3,}")
@@ -384,6 +382,8 @@ def extract_pdf_with_pymupdf(
     """
     if not file_bytes.startswith(b"%PDF-"):
         raise ValueError("Uploaded file is not a valid PDF document.")
+
+    import pymupdf as fitz
 
     try:
         doc = fitz.open(stream=file_bytes, filetype="pdf")
