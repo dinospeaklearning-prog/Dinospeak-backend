@@ -145,30 +145,36 @@ def get_fun_zone_media(
         pages = db.execute(
             select(FunStoryPage).where(FunStoryPage.story_id == st.id).order_by(FunStoryPage.page_number.asc())
         ).scalars().all()
-        mp4_path, _ = ensure_story_cartoon_mp4(
-            st.code,
-            st.title_en,
-            st.title_ta,
-            st.moral_en,
-            st.category,
-            [{"text_en": p.text_en, "text_ta": p.text_ta, "illustration_key": p.illustration_key} for p in pages],
-        )
-        return _range_media_response(mp4_path, "video/mp4", range_hdr)
+        try:
+            mp4_path, _ = ensure_story_cartoon_mp4(
+                st.code,
+                st.title_en,
+                st.title_ta,
+                st.moral_en,
+                st.category,
+                [{"text_en": p.text_en, "text_ta": p.text_ta, "illustration_key": p.illustration_key} for p in pages],
+            )
+            return _range_media_response(mp4_path, "video/mp4", range_hdr)
+        except Exception as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Pre-rendered story video unavailable.") from exc
 
     if kind == "rhyme_cartoon" and safe_name.endswith(".mp4"):
         code = safe_name.removesuffix(".mp4")
         rh = db.execute(select(FunRhyme).where(FunRhyme.code == code)).scalar_one_or_none()
         if rh is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Rhyme cartoon not found.")
-        mp4_path = ensure_rhyme_cartoon_mp4(
-            rh.code,
-            rh.title,
-            rh.category,
-            rh.duration_seconds,
-            list(rh.lyrics_timed_json or []),
-            language=rh.language,
-        )
-        return _range_media_response(mp4_path, "video/mp4", range_hdr)
+        try:
+            mp4_path = ensure_rhyme_cartoon_mp4(
+                rh.code,
+                rh.title,
+                rh.category,
+                rh.duration_seconds,
+                list(rh.lyrics_timed_json or []),
+                language=rh.language,
+            )
+            return _range_media_response(mp4_path, "video/mp4", range_hdr)
+        except Exception as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Pre-rendered rhyme video unavailable.") from exc
 
     if kind == "uploads":
         path = (FUN_UPLOADS_DIR / safe_name).resolve()
@@ -769,14 +775,28 @@ def get_fun_story_detail(
     effective_video_url = st.video_url or f"/student/fun-zone/media/story_cartoon/{st.code}.mp4"
     effective_vtt = st.subtitles_vtt
     if not st.video_url and not effective_vtt:
-        _, effective_vtt = ensure_story_cartoon_mp4(
-            st.code,
-            st.title_en,
-            st.title_ta,
-            st.moral_en,
-            st.category,
-            [{"text_en": p.text_en, "text_ta": p.text_ta, "illustration_key": p.illustration_key} for p in pages],
-        )
+        try:
+            _, effective_vtt = ensure_story_cartoon_mp4(
+                st.code,
+                st.title_en,
+                st.title_ta,
+                st.moral_en,
+                st.category,
+                [{"text_en": p.text_en, "text_ta": p.text_ta, "illustration_key": p.illustration_key} for p in pages],
+            )
+        except Exception:
+            # Build clean WebVTT cues from story pages when local MP4 renderer is unavailable (e.g. serverless)
+            vtt_lines = ["WEBVTT", ""]
+            cur_sec = 0.0
+            for idx_p, pg in enumerate(pages, start=1):
+                end_sec = cur_sec + 6.0
+                vtt_lines.append(f"SCENE {idx_p}")
+                vtt_lines.append(f"00:00:{int(cur_sec):02d}.000 --> 00:00:{int(end_sec):02d}.000")
+                vtt_lines.append(f"EN: {pg.text_en}")
+                vtt_lines.append(f"TA: {pg.text_ta}")
+                vtt_lines.append("")
+                cur_sec = end_sec
+            effective_vtt = "\n".join(vtt_lines)
 
     return StoryDetailResponse(
         story=StorySummaryOut(
