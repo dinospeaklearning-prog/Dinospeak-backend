@@ -81,3 +81,16 @@ def test_harden_supabase_rls_skips_non_supabase_hosts() -> None:
         == []
     )
 
+
+def test_normalize_database_url_auto_encodes_raw_special_password_chars() -> None:
+    raw = "postgresql://postgres.ref:Pass@#123$@aws-1-eu-west-1.pooler.supabase.com:6543/postgres"
+    normalized = normalize_database_url(raw)
+    assert normalized == (
+        "postgresql+psycopg://postgres.ref:Pass%40%23123%24@aws-1-eu-west-1.pooler.supabase.com:6543/postgres?sslmode=require"
+    )
+    args = build_postgres_connect_args(normalized)
+    assert args["prepare_threshold"] is None
+    assert args["connect_timeout"] == 10
+    assert "sslmode=require" in normalized
+
+

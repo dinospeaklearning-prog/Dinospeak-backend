@@ -2,7 +2,36 @@
 
 from __future__ import annotations
 
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
+
+
+def _encode_unquoted_userinfo(url: str) -> str:
+    """Safely percent-encode unencoded password chars (like @, #, $) before the final host '@'."""
+    scheme_sep = url.find("://")
+    if scheme_sep == -1:
+        return url
+    scheme = url[:scheme_sep]
+    rest = url[scheme_sep + 3 :]
+    query_part = ""
+    q_idx = rest.find("?")
+    if q_idx != -1:
+        query_part = rest[q_idx:]
+        rest = rest[:q_idx]
+    at_idx = rest.rfind("@")
+    if at_idx == -1:
+        return url
+    userinfo = rest[:at_idx]
+    host_and_after = rest[at_idx + 1 :] + query_part
+    if ":" not in userinfo:
+        return url
+    user, raw_pw = userinfo.split(":", 1)
+    # Only re-encode if password has raw unsafe characters (keep already-encoded passwords intact)
+    if any(ch in raw_pw for ch in ("@", "#", "$", "[", "]", " ", "/")):
+        # Decode first if partially encoded so we don't double-encode
+        encoded_pw = quote(unquote(raw_pw), safe="")
+        encoded_user = quote(unquote(user), safe=".")
+        return f"{scheme}://{encoded_user}:{encoded_pw}@{host_and_after}"
+    return url
 
 
 def is_supabase_host(hostname: str | None) -> bool:
@@ -29,7 +58,12 @@ def normalize_database_url(raw_url: str) -> str:
     if not url.startswith("postgresql"):
         return url
 
-    parts = urlsplit(url)
+    url = _encode_unquoted_userinfo(url)
+
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return url
     if is_supabase_host(parts.hostname):
         params = dict(parse_qsl(parts.query, keep_blank_values=True))
         if "sslmode" not in {k.lower() for k in params}:
@@ -46,7 +80,10 @@ def build_postgres_connect_args(url: str) -> dict[str, object]:
     if not url.startswith("postgresql"):
         return {}
 
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return {"connect_timeout": 10}
     query_keys = {k.lower() for k, _ in parse_qsl(parts.query, keep_blank_values=True)}
     host = (parts.hostname or "").lower()
     is_local = host in {"127.0.0.1", "localhost", "::1"}
