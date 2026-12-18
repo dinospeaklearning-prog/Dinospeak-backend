@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from pathlib import Path
 import re
 from statistics import median
 from typing import Any
@@ -515,8 +516,6 @@ def save_rendered_page_images(
     material_id: int,
 ) -> list[str]:
     """Save rendered PNG images for scanned PDF pages into private admin storage."""
-    from pathlib import Path
-
     mat_dir = Path(rendered_dir) / f"material_{material_id}"
     mat_dir.mkdir(parents=True, exist_ok=True)
     saved: list[str] = []
