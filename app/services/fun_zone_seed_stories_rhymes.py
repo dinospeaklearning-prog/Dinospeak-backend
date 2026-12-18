@@ -635,10 +635,124 @@ RHYMES_CATALOG: list[dict[str, Any]] = [
 ]
 
 
+_EXTRA_QUIZ_BY_CODE: dict[str, list[tuple[str, str, list[str], list[str], int, str]]] = {
+    "story_kind_dinosaur": [
+        ("What colour was Dino's backpack?", "டைனோவின் பையின் நிறம் என்ன?", ["Purple", "Black", "Grey"], ["ஊதா", "கருப்பு", "சாம்பல்"], 0, "Dino carried his purple backpack filled with berries."),
+        ("Where did Dino and the rabbit share stories later?", "டைனோவும் முயலும் எங்கே கதைகளைப் பகிர்ந்தனர்?", ["Under the mango tree", "Inside a dark cave", "On a boat"], ["மாமரத்தடியில்", "இருண்ட குகையில்", "படகில்"], 0, "They sat happily together under the mango tree."),
+    ],
+    "story_helpful_ant": [
+        ("Where was the thirsty dove sitting at the start?", "தாகத்துடன் இருந்த புறா முதலில் எங்கே அமர்ந்திருந்தது?", ["On a mossy branch", "Inside a red barn", "On a snowy peak"], ["பாசி படர்ந்த கிளையில்", "கொட்டகையில்", "பனி மலையில்"], 0, "The dove sat on a mossy branch beside the brook."),
+        ("How did the ant help the dove later that week?", "பின்னர் எறும்பு புறாவிற்கு எப்படி உதவியது?", ["Warned the dove about a net trap", "Brought a basket of corn", "Built a stone wall"], ["வேடனின் வலையைப் பற்றி எச்சரித்தது", "சோளம் கொண்டு வந்தது", "கல் சுவர் கட்டியது"], 0, "The ant spotted a net trap and warned the dove in time."),
+    ],
+    "story_honest_woodcutter": [
+        ("Which two shiny axes did the river fairy show first?", "நீர்த்தேவதை முதலில் காட்டிய இரு கோடரிகள் எவை?", ["Gold and silver axes", "Copper and plastic axes", "Glass and wooden axes"], ["தங்க மற்றும் வெள்ளி கோடரிகள்", "செம்பு கோடரிகள்", "மரக் கோடரிகள்"], 0, "The fairy held out a shining gold axe and a gleaming silver axe."),
+        ("What gift did the fairy give the woodcutter for telling the truth?", "உண்மை பேசியதற்காகத் தேவதை என்ன பரிசு வழங்கியது?", ["All three axes", "A bicycle", "Two blankets"], ["மூன்று கோடரிகளையும்", "ஒரு மிதிவண்டி", "இரண்டு போர்வைகள்"], 0, "Pleased by his honesty, the fairy gifted him all three axes."),
+    ],
+    "story_clever_fox": [
+        ("What fruit did the Red Fox spot on the trellis?", "செந்நரி கொடியில் பார்த்த பழம் எது?", ["Sweet purple grapes", "Green coconuts", "Sour lemons"], ["இனிப்புத் திராட்சைகள்", "இளநீர்", "எலுமிச்சை"], 0, "Red Fox spotted sweet purple grapes hanging high."),
+        ("How did the fox finally reach the grapes?", "நரி இறுதியில் பழங்களை எப்படி எட்டியது?", ["Stacked two wide stones and climbed", "Cut down the garden wall", "Waited for winter snow"], ["இரண்டு அகன்ற கற்களை அடுக்கி ஏறியது", "சுவரை இடித்தது", "பனிக்காகக் காத்திருந்தது"], 0, "Fox calmly stacked sturdy flat stones to climb up safely."),
+    ],
+    "story_brave_lion": [
+        ("Which two young animals got startled by the thunderstorm?", "புயலால் பயந்துபோன இரண்டு குட்டி விலங்குகள் எவை?", ["Little Zebra and Baby Elephant", "Parrot and Turtle", "Frog and Duck"], ["குட்டி வரிக்குதிரையும் யானைக் குட்டியும்", "கிளியும் ஆமையும்", "தவளையும் வாத்தும்"], 0, "Little Zebra and Baby Elephant were startled near the cliff."),
+        ("Where did Leo guide the young animals for safety?", "சிங்கம் குட்டிகளைப் பாதுகாப்பிற்காக எங்கே அழைத்துச் சென்றது?", ["Into a dry cave", "Up a palm tree", "Across the deep river"], ["பாதுகாப்பான வறண்ட குகைக்குள்", "பனை மரத்தின் மேல்", "ஆற்றின் மறுகரைக்கு"], 0, "Leo calmly led them into a dry cave and told funny riddles."),
+    ],
+    "story_slow_steady_turtle": [
+        ("What was the finish point of their friendly race?", "நட்புப் போட்டியின் வெற்றிக் கோடு எங்கே இருந்தது?", ["The sunlit Clover Flag", "Top of Mango Hill", "Inside Bamboo Bridge"], ["வெயில் படும் குளோவர் கொடி", "மாமலை உச்சி", "மூங்கில் பாலம்"], 0, "Patient Turtle invited Hare to race down to the Clover Flag."),
+        ("Why did Fast Hare lose the race?", "வேகமான முயல் ஏன் போட்டியில் தோற்றது?", ["He stopped halfway for a long nap", "He took the wrong bridge", "He hurt his ear"], ["பாதி வழியில் நின்று நீண்ட நேரம் தூங்கியதால்", "தவறான பாதையில் சென்றதால்", "காது வலித்ததால்"], 0, "Hare napped under a bush while Turtle kept marching steadily."),
+    ],
+    "story_magic_tree": [
+        ("Which polite magic words opened the shimmering oak tree?", "மந்திர மரத்தின் கதவைத் திறந்த மரியாதையான சொல் எது?", ["Please open, kind tree!", "Open right now!", "Move away wood!"], ["தயவுசெய்து திறக்கவும்!", "இப்போதே திற!", "விலகிப் போ!"], 0, "When Dino spoke kindly with 'Please', the glowing door opened."),
+        ("What did Dino always say before stepping home?", "வீட்டிற்குச் செல்லும் முன் டைனோ எப்போதும் என்ன சொல்லுவான்?", ["Thank you!", "Hocus Pocus!", "See never!"], ["நன்றி!", "ஹோகஸ் போகஸ்!", "பிறகு பார்ப்போம்!"], 0, "Dino remembered to say 'Thank you!' gratefully every time."),
+    ],
+    "story_waterfall_map": [
+        ("Where did Maya and Dino find the hand-drawn map?", "மாயாவும் டைனோவும் வரைபடத்தை எங்கே கண்டுபிடித்தனர்?", ["Inside an old library book", "Inside a cereal box", "On a park bench"], ["ஒரு பழைய நூலகப் புத்தகத்தில்", "உணவுப் பெட்டியில்", "பூங்கா இருக்கையில்"], 0, "They found the waterfall map tucked inside an old library book."),
+        ("How many stepping stones did they count across Crystal Brook?", "பளிங்கு நீரோடையில் அவர்கள் எத்தனை கற்களைத் தாண்டினர்?", ["Twelve stones", "Two stones", "Fifty stones"], ["பன்னிரண்டு கற்கள்", "இரண்டு கற்கள்", "ஐம்பது கற்கள்"], 0, "They carefully counted twelve mossy stepping stones across the brook."),
+    ],
+    "story_cloud_kite": [
+        ("What shape was Ravi and Leo's handmade kite?", "ரவியும் லியோவும் செய்த காற்றாடியின் வடிவம் என்ன?", ["Star-shaped", "Round wheel", "Long triangle"], ["நட்சத்திர வடிவம்", "வட்ட வடிவம்", "நீண்ட முக்கோணம்"], 0, "They built a bright star-shaped kite using bamboo and recycled paper."),
+        ("What drink did they celebrate with on the veranda?", "வெற்றிக்குப் பிறகு அவர்கள் வராண்டாவில் என்ன அருந்தினர்?", ["Cool lemon juice", "Hot coffee", "Salty soup"], ["குளிர்ந்த எலுமிச்சை சாறு", "சூடான காபி", "உப்பு சூப்"], 0, "After landing the kite safely, they celebrated with cool lemon juice."),
+    ],
+    "story_friends_forever": [
+        ("What special talent did Pintu Tortoise have?", "பிண்டு ஆமையிடம் இருந்த தனித் திறமை என்ன?", ["Painting colourful pebbles", "Playing the flute", "Jumping over clouds"], ["கூழாங்கற்களில் வண்ணம் தீட்டுவது", "புல்லாங்குழல் வாசிப்பது", "மேகத்தில் குதிப்பது"], 0, "Pintu Tortoise painted bright colourful patterns on creek pebbles."),
+        ("How did Sparrow and Tortoise perform together at the Talent Show?", "திறமைப் போட்டியில் குருவியும் ஆமையும் இணைந்து என்ன செய்தன?", ["Sparrow sang on Tortoise's shoulder while showing painted stones", "They raced across water", "They hid behind curtains"], ["குருவி ஆமையின் தோளில் அமர்ந்து பாட, வண்ணக் கற்களைக் காட்டின", "நீரில் நீந்தின", "திரைப்பின் ஒளிந்தன"], 0, "Their music and art team earned loud applause from everyone!"),
+    ],
+    "story_lost_crayon_box": [
+        ("How many crayons were in Kabir's shared crayon box?", "கபீர் பகிர்ந்த பெட்டியில் எத்தனை வண்ணக் கோல்கள் இருந்தன?", ["24 crayons", "4 crayons", "100 crayons"], ["24 வண்ணக் கோல்கள்", "4 வண்ணக் கோல்கள்", "100 வண்ணக் கோல்கள்"], 0, "Kabir slid his 24-crayon box between their desks to share."),
+        ("What did Ananya and Kabir draw together?", "அனன்யாவும் கபீரும் சேர்ந்து என்ன ஓவியம் வரைந்தனர்?", ["A joint jungle mural with parrots and flowers", "An empty black grid", "Only numbers"], ["பறவைகளும் பூக்களும் கொண்ட காட்டு ஓவியம்", "கருப்புக் கோடுகள்", "எண்கள் மட்டும்"], 0, "Their shared jungle mural hung proudly on the classroom wall."),
+    ],
+    "story_new_student_welcome": [
+        ("Which class did Meera join on Monday morning?", "மீரா திங்கள் காலை எந்த வகுப்பில் சேர்ந்தாள்?", ["Class 3", "Class 9", "Class 12"], ["மூன்றாம் வகுப்பு", "ஒன்பதாம் வகுப்பு", "பன்னிரண்டாம் வகுப்பு"], 0, "Meera arrived nervously as a new student in Class 3."),
+        ("Which activity did Leo and Arjun invite Meera to join?", "லியோவும் அர்ஜுனும் மீராவை எதில் சேர அழைத்தனர்?", ["Their word-puzzle team", "A climbing contest", "Cleaning chairs alone"], ["சொல் புதிர் அணியில்", "மரம் ஏறும் போட்டியில்", "தனியாக இருக்க"], 0, "They showed her around and invited her into their word-puzzle team."),
+    ],
+    "story_sleepy_moon": [
+        ("What lit up Coconut Grove like tiny lanterns at twilight?", "மாலைப் பொழுதில் தோட்டத்தை விளக்குபோல் ஒளிரச் செய்தது எது?", ["Golden fireflies", "Street buses", "Flashlights"], ["தங்க மின்மினிப் பூச்சிகள்", "பேருந்துகள்", "கைவிளக்குகள்"], 0, "Golden fireflies softly lit the twilight meadow."),
+        ("What healthy habit did Baby Dino do before climbing under his star quilt?", "படுக்கைக்குச் செல்லும் முன் குட்டி டைனோ செய்த நல்ல பழக்கம் எது?", ["Tucked toys away and brushed his teeth cleanly", "Ate candy in bed", "Watched loud cartoons"], ["பொம்மைகளை அடுக்கி பல் துலக்கினான்", "இனிப்பு சாப்பிட்டான்", "சத்தமாக விளையாடினான்"], 0, "Dino neatly packed away toys and brushed his teeth before sleeping."),
+    ],
+    "story_star_lantern": [
+        ("How many happy moments did Lina count every evening?", "லீனா தினமும் மாலையில் எத்தனை மகிழ்ச்சியான நிகழ்வுகளை எண்ணுவாள்?", ["Three happy moments", "Zero moments", "Twenty moments"], ["மூன்று மகிழ்ச்சியான நிகழ்வுகள்", "எதுவுமில்லை", "இருபது நிகழ்வுகள்"], 0, "Little owl Lina practiced gratitude by counting three bright moments."),
+        ("Who did Lina share sweet berries with in her memory?", "லீனா யாருடன் பழங்களைப் பகிர்ந்ததை நன்றியுடன் நினைத்தாள்?", ["Robin", "Shark", "Wolf"], ["ராபின்", "சுறா", "ஓநாய்"], 0, "She felt thankful for warm sunshine, sharing berries with Robin, and learning words."),
+    ],
+    "story_dream_train": [
+        ("Who rode inside the pillow carriages of the silver cloud train?", "வெள்ளி மேகப் புகைவண்டியின் பெட்டிகளில் இருந்தவை எவை?", ["Teddy bears, storybooks, and paper moons", "Heavy boulders", "Broken umbrellas"], ["டெடி கரடிகள், புத்தகங்கள், காகித நிலாக்கள்", "பெரிய கற்கள்", "பழைய குடைகள்"], 0, "Each soft carriage carried friendly teddy bears, books, and paper moons."),
+        ("At which station did Dino wave his star wand?", "டைனோ எந்த நிலையத்தில் நட்சத்திரக் கோலை அசைத்தான்?", ["Lavender Station", "Dusty Depot", "Noisy Crossing"], ["லாவெண்டர் நிலையம்", "புழுதி நிலையம்", "சத்தமான பாலம்"], 0, "At Lavender Station, Dino wished Aarav sweet dreams."),
+    ],
+    "story_clean_hands": [
+        ("Why did Mom stop Dino before eating mangoes?", "மாம்பழம் சாப்பிடும் முன் அம்மா ஏன் டைனோவைத் தடுத்தார்?", ["Muddy hands carry invisible germs", "Mangoes were frozen solid", "Lunch was next week"], ["அழுக்கு கைகளில் கண்களுக்குத் தெரியாத கிருமிகள் இருக்கும்", "மாம்பழம் கல் போல் இருந்தது", "நேரமில்லை"], 0, "Invisible germs on dirty hands can make tummies sick."),
+        ("How long did Dino hum the Happy Tune while washing with soap?", "சோப்பு போட்டுக் கை கழுவும்போது டைனோ எவ்வளவு நேரம் பாடினான்?", ["Twenty seconds", "One second", "One hour"], ["இருபது வினாடிகள்", "ஒரு வினாடி", "ஒரு மணி நேரம்"], 0, "Scrubbing palms, fingers, and nails for 20 seconds washes germs away!"),
+    ],
+    "story_save_water": [
+        ("Where did Meenu spot the leaking puddle of water?", "நீர் வீணாகும் குட்டையை மீனு எங்கே பார்த்தாள்?", ["Beneath the jasmine bush", "Inside the library", "On the school bus"], ["மல்லிகைச் செடியருகே", "நூலகத்தில்", "பள்ளிக்கூடப் பேருந்தில்"], 0, "She noticed a puddle dripping under the jasmine bush."),
+        ("Who benefited from the spare water inside Meenu's watering can?", "மீனுவின் வாளியில் இருந்த நீரால் பயன் பெற்றவை எவை?", ["Thirsty garden sparrows", "Wild tigers", "City trains"], ["தாகத்துடன் இருந்த குருவிகள்", "புலிகள்", "ரயில்கள்"], 0, "She poured a small tray for thirsty sparrows so nothing went to waste."),
+    ],
+    "story_tidy_desk": [
+        ("What clever five-minute evening habit did Dino teach Sam?", "சாமிற்கு டைனோ கற்றுக் கொடுத்த ஐந்து நிமிட மாலைப் பழக்கம் என்ன?", ["Put-Away Time after homework", "Hiding books under the rug", "Sleeping with shoes on"], ["பாடம் முடித்ததும் பொருட்களை அடுக்கும் நேரம்", "பாய்க்குக் கீழ் மறைப்பது", "காலணியுடன் தூங்குவது"], 0, "Five minutes of Put-Away Time kept Sam's desk and bag neat."),
+        ("How did Sam feel the very next Monday morning?", "மறுநாள் காலை சாம் பள்ளிக்குச் செல்லும்போது எப்படி உணர்ந்தான்?", ["Calm with zero hurry and a big smile", "Tired and grumpy", "Lost in the hall"], ["அவசரமின்றி அமைதியுடனும் சிரிப்புடனும்", "கோபத்துடன்", "தொலைந்து போய்"], 0, "Being organized let Sam walk calmly to the school bus smiling."),
+    ],
+    "story_water_cycle": [
+        ("What turned Pip the ocean droplet into invisible water vapor?", "கடலில் இருந்த நீர்த்துளியை நீராவியாக உயர்த்தியது எது?", ["Warm sunlight", "Frozen snow", "Deep shadows"], ["சூரிய வெப்பம்", "பனி", "நிழல்"], 0, "Warm sunlight heats ocean water into rising water vapor."),
+        ("What carried raindrops like Pip back home to the sea?", "மழைத் துளிகளை மீண்டும் கடலுக்கு அழைத்துச் சென்றது எது?", ["Flowing rivers", "Glass jars", "Dry sand"], ["ஓடும் ஆறுகள்", "கண்ணாடி ஜாடிகள்", "உலர்ந்த மணல்"], 0, "Rivers return rainwater back to the ocean, completing the water cycle."),
+    ],
+    "story_tiny_seed": [
+        ("Which part of the plant came out first to drink water from soil?", "மண்ணிலிருந்து நீரை உறிஞ்ச முதலில் வெளியே வந்த பகுதி எது?", ["Little white roots", "Red petals", "Dry acorns"], ["சிறிய வெண்மை வேர்கள்", "சிவப்பு இதழ்கள்", "காய்ந்த விதைகள்"], 0, "First, little white roots grow downward to drink water and hold fast."),
+        ("What four things helped the tiny seed grow into a tall shady tree?", "சிறிய விதை மரமாக வளர உதவிய நான்கு விஷயங்கள் எவை?", ["Soil, water, clean air, and sunlight", "Sand, paint, glue, and paper", "Ice, wind, smoke, and plastic"], ["மண், நீர், காற்று மற்றும் சூரிய ஒளி", "மணல், பசை, காகிதம்", "பனி, புகை, நெகிழி"], 0, "Plants need soil, water, clean air, and golden sunlight to grow."),
+    ],
+    "story_solar_friends": [
+        ("Which planet in the story wears bright icy hoops around it?", "கதையில் பனி வளையங்களை அணிந்த கோள் எது?", ["Saturn", "Mercury", "Mars"], ["சனி (Saturn)", "புதன்", "செவ்வாய்"], 0, "Saturn is famous for its bright rings of ice and rock particles."),
+        ("Why did Dino wave proudly at Earth?", "நம் பூமியைப் பார்த்து டைனோ ஏன் பெருமையுடன் கையசைத்தான்?", ["It is the home full of trees, air, water, and life", "It is made of solid diamond", "It sits outside the solar system"], ["மரங்கள், காற்று, நீர் மற்றும் உயிர்கள் நிறைந்த வீடு என்பதால்", "வைரத்தால் ஆனதால்", "வெகு தொலைவில் உள்ளதால்"], 0, "Earth is our special blue-green planet supporting life with water and air."),
+    ],
+}
+
+
 def seed_stories_and_rhymes(db: Session) -> None:
-    existing_stories = {r[0] for r in db.execute(select(FunStory.code)).all()}
+    existing_story_rows = {
+        r.code: r for r in db.execute(select(FunStory)).scalars().all()
+    }
     for idx, st in enumerate(STORIES_CATALOG, start=1):
-        if st["code"] in existing_stories:
+        full_quiz = list(st["quiz"]) + list(_EXTRA_QUIZ_BY_CODE.get(st["code"], []))
+        if st["code"] in existing_story_rows:
+            story = existing_story_rows[st["code"]]
+            existing_q_orders = {
+                int(q.question_order)
+                for q in db.execute(
+                    select(FunStoryQuizQuestion).where(FunStoryQuizQuestion.story_id == story.id)
+                ).scalars().all()
+            }
+            for qnum, (q_en, q_ta, opts_en, opts_ta, ans_idx, exp_en) in enumerate(full_quiz, start=1):
+                if qnum in existing_q_orders:
+                    continue
+                db.add(
+                    FunStoryQuizQuestion(
+                        story_id=story.id,
+                        question_order=qnum,
+                        question_en=q_en,
+                        question_ta=q_ta,
+                        options_en_json=opts_en,
+                        options_ta_json=opts_ta,
+                        correct_index=ans_idx,
+                        explanation_en=exp_en,
+                        explanation_ta=exp_en,
+                    )
+                )
             continue
         story = FunStory(
             code=st["code"],
@@ -666,7 +780,7 @@ def seed_stories_and_rhymes(db: Session) -> None:
                     illustration_key=ill_key,
                 )
             )
-        for qnum, (q_en, q_ta, opts_en, opts_ta, ans_idx, exp_en) in enumerate(st["quiz"], start=1):
+        for qnum, (q_en, q_ta, opts_en, opts_ta, ans_idx, exp_en) in enumerate(full_quiz, start=1):
             db.add(
                 FunStoryQuizQuestion(
                     story_id=story.id,
@@ -680,7 +794,7 @@ def seed_stories_and_rhymes(db: Session) -> None:
                     explanation_ta=exp_en,
                 )
             )
-        existing_stories.add(st["code"])
+        existing_story_rows[st["code"]] = story
 
     existing_rhymes = {r[0] for r in db.execute(select(FunRhyme.code)).all()}
     for idx, (code, cat, lang, title, ta_title, ill_key, melody_pat, timed_lines) in enumerate(

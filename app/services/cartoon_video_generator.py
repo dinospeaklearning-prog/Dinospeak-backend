@@ -45,6 +45,9 @@ def _get_font(size: int, bold: bool = False, prefer_tamil: bool = False) -> Imag
             r"C:\Windows\Fonts\Nirmala.ttf",
             r"C:\Windows\Fonts\latha.ttf",
             r"C:\Windows\Fonts\segoeuib.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSansTamil-Bold.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSansTamil-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         ]
         if prefer_tamil
         else (
@@ -52,12 +55,16 @@ def _get_font(size: int, bold: bool = False, prefer_tamil: bool = False) -> Imag
                 r"C:\Windows\Fonts\segoeuib.ttf",
                 r"C:\Windows\Fonts\calibrib.ttf",
                 r"C:\Windows\Fonts\NirmalaB.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
             ]
             if bold
             else [
                 r"C:\Windows\Fonts\segoeui.ttf",
                 r"C:\Windows\Fonts\calibri.ttf",
                 r"C:\Windows\Fonts\Nirmala.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
             ]
         )
     )
@@ -149,65 +156,65 @@ def _load_jungle_backdrop() -> Image.Image | None:
 
 
 def _synthesize_story_page_wavs(texts: list[str], tmp_dir: Path) -> list[tuple[Path, float]]:
-    """Synthesize clean spoken WAV narration per story page using Windows System.Speech."""
+    """Synthesize natural spoken WAV narration per story page using edge-tts + ffmpeg."""
     out_list: list[tuple[Path, float]] = []
     if not texts:
         return out_list
 
-    ps_lines = [
-        "Add-Type -AssemblyName System.Speech",
-        "$sp = New-Object System.Speech.Synthesis.SpeechSynthesizer",
-        "$voices = $sp.GetInstalledVoices() | Where-Object { $_.Enabled }",
-        "$zira = $voices | Where-Object { $_.VoiceInfo.Name -like '*Zira*' } | Select-Object -First 1",
-        "if ($zira) { $sp.SelectVoice($zira.VoiceInfo.Name) }",
-        "$sp.Rate = -1",
-        "$sp.Volume = 100",
-    ]
+    from app.services.tts_service import synthesize_tts_mp3
+
+    ffmpeg_exe = None
+    try:
+        import imageio_ffmpeg
+        ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        ffmpeg_exe = None
+
     wav_paths: list[Path] = []
     for idx, txt in enumerate(texts):
         wp = tmp_dir / f"scene_{idx}.wav"
         wav_paths.append(wp)
-        clean_txt = " ".join(str(txt).replace('"', "'").replace("`", "'").split())[:500]
-        ps_lines.append(f'$sp.SetOutputToWaveFile("{str(wp)}")')
-        ps_lines.append(f'$sp.Speak("{clean_txt}")')
-        ps_lines.append("$sp.SetOutputToNull()")
-    ps_lines.append("$sp.Dispose()")
-
-    ps_file = tmp_dir / "narrate.ps1"
-    ps_file.write_text("\n".join(ps_lines), encoding="utf-8")
-
-    try:
-        subprocess.run(
-            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ps_file)],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=45,
-        )
-    except Exception:
-        # Clean synthetic gentle chime WAV fallback if speech synthesis is unavailable
-        for idx, wp in enumerate(wav_paths):
-            dur = max(4.2, len(texts[idx]) * 0.055)
-            n = int(dur * AUDIO_RATE)
+        clean_txt = " ".join(str(txt).split())[:800]
+        lang = "ta" if _has_tamil_chars(clean_txt) else "en"
+        ok = False
+        if ffmpeg_exe and clean_txt:
             try:
-                import numpy as np
-
-                t = np.arange(n, dtype=np.float32) / AUDIO_RATE
-                tone_bytes = (
-                    0.14 * np.sin(2 * np.pi * 440.0 * t) * np.exp(-1.5 * (t % 1.0)) * 32767
-                ).astype(np.int16).tobytes()
-            except ImportError:
-                samples = array("h")
-                for i in range(n):
-                    t_sec = i / AUDIO_RATE
-                    val = int(0.14 * math.sin(2 * math.pi * 440.0 * t_sec) * math.exp(-1.5 * (t_sec % 1.0)) * 32767)
-                    samples.append(max(-32767, min(32767, val)))
-                tone_bytes = samples.tobytes()
+                mp3_bytes = synthesize_tts_mp3(clean_txt, lang=lang, speed="normal")
+                mp3_path = tmp_dir / f"scene_{idx}.mp3"
+                mp3_path.write_bytes(mp3_bytes)
+                subprocess.run(
+                    [
+                        ffmpeg_exe,
+                        "-y",
+                        "-i",
+                        str(mp3_path),
+                        "-ar",
+                        str(AUDIO_RATE),
+                        "-ac",
+                        "1",
+                        str(wp),
+                    ],
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=30,
+                )
+                ok = wp.exists() and wp.stat().st_size > 200
+            except Exception:
+                ok = False
+        if not ok:
+            dur = max(4.2, len(clean_txt) * 0.055)
+            n = int(dur * AUDIO_RATE)
+            samples = array("h")
+            for i in range(n):
+                t_sec = i / AUDIO_RATE
+                val = int(0.06 * math.sin(2 * math.pi * 440.0 * t_sec) * math.exp(-2.2 * (t_sec % 1.0)) * 32767)
+                samples.append(max(-32767, min(32767, val)))
             with wave.open(str(wp), "wb") as wf:
                 wf.setnchannels(1)
                 wf.setsampwidth(2)
                 wf.setframerate(AUDIO_RATE)
-                wf.writeframes(tone_bytes)
+                wf.writeframes(samples.tobytes())
 
     for wp in wav_paths:
         dur_sec = 4.5

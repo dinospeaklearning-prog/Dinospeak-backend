@@ -690,6 +690,41 @@ def download_student_handwritten_pdf(
 
 
 @router.get(
+    "/tts",
+    summary="Synthesize natural English or Tamil speech MP3 for student learning modules",
+)
+async def synthesize_student_speech(
+    text: str = Query(..., min_length=1, max_length=1500),
+    lang: str = Query(default="en", max_length=12),
+    speed: str = Query(default="normal", max_length=12),
+    student: dict[str, Any] = Depends(require_student),
+) -> Response:
+    from app.services.tts_service import synthesize_tts_mp3_async
+
+    try:
+        mp3_bytes = await synthesize_tts_mp3_async(text, lang=lang, speed=speed)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Natural speech service is temporarily unavailable.",
+        ) from exc
+
+    return Response(
+        content=mp3_bytes,
+        media_type="audio/mpeg",
+        headers={
+            "Cache-Control": "public, max-age=86400",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.get(
     "/notes/material/{material_id}/original-pdf",
     summary="Strictly blocked: original uploaded textbook PDFs are admin-only",
 )
