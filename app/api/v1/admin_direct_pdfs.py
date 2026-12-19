@@ -203,6 +203,29 @@ def _get_direct_pdf_bundle(
 
 
 @router.post(
+    "/inspect-pdf",
+    summary="Validate a selected PDF and return its exact page count without AI calls",
+)
+async def inspect_direct_pdf_file(
+    file: UploadFile = File(...),
+    settings: Settings = Depends(get_settings),
+    _: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    pdf_bytes = await file.read()
+    page_count = _validate_and_count_direct_pdf(
+        pdf_bytes,
+        file.filename,
+        max_mb=settings.MAX_PDF_SIZE_MB,
+    )
+    return {
+        "valid": True,
+        "filename": _sanitize_pdf_filename(file.filename),
+        "file_size_bytes": len(pdf_bytes),
+        "page_count": page_count,
+    }
+
+
+@router.post(
     "/upload",
     response_model=DirectPdfOut,
     status_code=status.HTTP_201_CREATED,

@@ -379,6 +379,7 @@ def _load_published_material_bundle(
 )
 def get_student_published_notes(
     class_level: int | None = Query(default=None, ge=1, le=12),
+    education_board: str | None = Query(default=None, max_length=64),
     subject_id: int | None = Query(default=None, ge=1),
     chapter_id: int | None = Query(default=None, ge=1),
     section_type: str | None = Query(default=None, max_length=40),
@@ -410,7 +411,7 @@ def get_student_published_notes(
         base_stmt.order_by(Subject.name.asc(), Chapter.chapter_number.asc(), AIStudyNote.note_order.asc())
     ).all()
 
-    direct_pdf_rows = db.execute(
+    direct_pdf_stmt = (
         select(DirectStudyPdf, Subject, Chapter)
         .join(Subject, DirectStudyPdf.subject_id == Subject.id)
         .join(Chapter, DirectStudyPdf.chapter_id == Chapter.id)
@@ -418,7 +419,13 @@ def get_student_published_notes(
             DirectStudyPdf.class_level == student_class,
             DirectStudyPdf.is_published.is_(True),
         )
-        .order_by(
+    )
+    if education_board and education_board.strip():
+        direct_pdf_stmt = direct_pdf_stmt.where(
+            DirectStudyPdf.education_board == education_board.strip()
+        )
+    direct_pdf_rows = db.execute(
+        direct_pdf_stmt.order_by(
             Subject.name.asc(),
             Chapter.chapter_number.asc(),
             DirectStudyPdf.published_at.desc(),
