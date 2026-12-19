@@ -305,3 +305,89 @@ class StudyMaterialBlob(Base):
         onupdate=func.now(),
         nullable=False,
     )
+
+
+class DirectStudyPdf(Base):
+    """Admin-uploaded study PDFs published directly to students without AI transformation."""
+
+    __tablename__ = "direct_study_pdfs"
+    __table_args__ = (
+        CheckConstraint(
+            "class_level >= 1 AND class_level <= 12",
+            name="direct_pdf_class_level_range",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    class_level: Mapped[int] = mapped_column(SmallInteger, nullable=False, index=True)
+    education_board: Mapped[str] = mapped_column(
+        String(64), nullable=False, server_default="CBSE", default="CBSE"
+    )
+    subject_id: Mapped[int] = mapped_column(
+        ForeignKey("subjects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    chapter_id: Mapped[int] = mapped_column(
+        ForeignKey("chapters.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    language: Mapped[str] = mapped_column(
+        String(20), nullable=False, server_default="english", default="english"
+    )
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    stored_filename: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
+    file_size_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    page_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    file_sha256: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(
+        String(24), nullable=False, server_default="draft", default="draft", index=True
+    )
+    is_published: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false", default=False, index=True
+    )
+    uploaded_by: Mapped[str] = mapped_column(String(120), nullable=False, default="admin")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+    published_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    blob: Mapped["DirectPdfBlob | None"] = relationship(
+        back_populates="direct_pdf",
+        cascade="all, delete-orphan",
+        uselist=False,
+    )
+
+
+class DirectPdfBlob(Base):
+    """Persistent PostgreSQL binary storage for directly uploaded study PDFs."""
+
+    __tablename__ = "direct_pdf_blobs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    direct_pdf_id: Mapped[int] = mapped_column(
+        ForeignKey("direct_study_pdfs.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+        index=True,
+    )
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    content_type: Mapped[str] = mapped_column(
+        String(80), nullable=False, server_default="application/pdf", default="application/pdf"
+    )
+    file_bytes: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+    direct_pdf: Mapped["DirectStudyPdf"] = relationship(back_populates="blob")

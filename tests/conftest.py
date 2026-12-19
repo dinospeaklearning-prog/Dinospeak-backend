@@ -18,6 +18,7 @@ os.environ["UPLOAD_DIR"] = str(BACKEND_DIR / ".pytest_uploads" / "pdfs")
 os.environ["GENERATED_PDF_DIR"] = str(BACKEND_DIR / ".pytest_uploads" / "generated_notes")
 os.environ["PUBLISHED_PDF_DIR"] = str(BACKEND_DIR / ".pytest_uploads" / "published_notes")
 os.environ["RENDERED_PAGES_DIR"] = str(BACKEND_DIR / ".pytest_uploads" / "rendered_pages")
+os.environ["DIRECT_PDF_DIR"] = str(BACKEND_DIR / ".pytest_uploads" / "direct_pdfs")
 # Isolated test-only admin & offline AI defaults (never burn Free Tier quota in automated tests)
 os.environ["ADMIN_USERNAME"] = "pytest_admin"
 os.environ["ADMIN_PASSWORD"] = "PytestOnly@Admin99"

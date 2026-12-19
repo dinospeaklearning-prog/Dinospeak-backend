@@ -503,9 +503,66 @@ class StudentMaterialRef(BaseModel):
     chapter_id: int
     education_board: str = "CBSE"
     language: StudyLanguage = "english"
+    material_type: Literal["ai_smart_notes", "direct_pdf"] = "ai_smart_notes"
+    description: str | None = None
     smart_notes_page_count: int = 1
     published_notes_count: int = 0
     published_version: int = 1
+    published_at: datetime | None = None
+
+
+DirectPdfStatus = Literal["draft", "published", "unpublished"]
+
+
+class DirectPdfOut(BaseModel):
+    id: int
+    class_level: int
+    education_board: str = "CBSE"
+    subject_id: int
+    subject_name: str
+    chapter_id: int
+    chapter_number: int
+    chapter_title: str
+    title: str
+    language: StudyLanguage = "english"
+    description: str | None = None
+    original_filename: str
+    file_size_bytes: int
+    page_count: int
+    status: DirectPdfStatus = "draft"
+    is_published: bool = False
+    uploaded_by: str = "admin"
+    created_at: datetime
+    updated_at: datetime
+    published_at: datetime | None = None
+
+
+class DirectPdfUpdateRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=2, max_length=200)
+    class_level: int | None = Field(default=None, ge=1, le=12)
+    education_board: str | None = Field(default=None, min_length=2, max_length=64)
+    subject_id: int | None = Field(default=None, ge=1)
+    chapter_id: int | None = Field(default=None, ge=1)
+    language: StudyLanguage | None = None
+    description: str | None = Field(default=None, max_length=2000)
+
+
+class DirectPdfPublishRequest(BaseModel):
+    publish: bool = True
+
+
+class DirectPdfViewerInfoOut(BaseModel):
+    direct_pdf_id: int
+    title: str
+    class_level: int
+    education_board: str = "CBSE"
+    subject_name: str
+    chapter_number: int
+    chapter_title: str
+    language: StudyLanguage = "english"
+    description: str | None = None
+    original_filename: str
+    page_count: int
     published_at: datetime | None = None
 
 

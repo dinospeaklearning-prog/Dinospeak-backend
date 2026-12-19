@@ -55,6 +55,7 @@ class Settings(BaseSettings):
     GENERATED_PDF_DIR: str = str(_DEFAULT_STORAGE_ROOT / "uploads" / "generated_notes")
     PUBLISHED_PDF_DIR: str = str(_DEFAULT_STORAGE_ROOT / "uploads" / "published_notes")
     RENDERED_PAGES_DIR: str = str(_DEFAULT_STORAGE_ROOT / "uploads" / "rendered_pages")
+    DIRECT_PDF_DIR: str = str(_DEFAULT_STORAGE_ROOT / "uploads" / "direct_pdfs")
     MAX_PDF_SIZE_MB: int = 25
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "auto"

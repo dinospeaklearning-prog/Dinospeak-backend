@@ -42,7 +42,15 @@ from app.models.rewards import (
 )
 from app.models.speaking import SpeakingAttempt, SpeakingConversationMessage
 from app.models.student import Student
-from app.models.study import AIStudyNote, Chapter, StudyMaterial, StudyMaterialBlob, Subject
+from app.models.study import (
+    AIStudyNote,
+    Chapter,
+    DirectPdfBlob,
+    DirectStudyPdf,
+    StudyMaterial,
+    StudyMaterialBlob,
+    Subject,
+)
 
 __all__ = [
     "AdminAccount",
@@ -68,6 +76,8 @@ __all__ = [
     "Chapter",
     "StudyMaterial",
     "StudyMaterialBlob",
+    "DirectStudyPdf",
+    "DirectPdfBlob",
     "AIStudyNote",
     "LearningTopic",
     "TopicQuizQuestion",

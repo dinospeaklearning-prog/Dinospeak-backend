@@ -4,6 +4,7 @@ from app.api.v1.academy_admin import router as academy_admin_router
 from app.api.v1.academy_student import router as academy_student_router
 from app.api.v1.admin import router as admin_router
 from app.api.v1.admin_adventure import router as admin_adventure_router
+from app.api.v1.admin_direct_pdfs import router as admin_direct_pdfs_router
 from app.api.v1.admin_engagement import router as admin_engagement_router
 from app.api.v1.admin_fun_zone import router as admin_fun_zone_router
 from app.api.v1.admin_learning import router as admin_learning_router
@@ -26,6 +27,7 @@ api_v1_router.include_router(admin_router)
 api_v1_router.include_router(admin_adventure_router)
 api_v1_router.include_router(admin_rounds_router)
 api_v1_router.include_router(admin_study_router)
+api_v1_router.include_router(admin_direct_pdfs_router)
 api_v1_router.include_router(admin_learning_router)
 api_v1_router.include_router(admin_engagement_router)
 api_v1_router.include_router(admin_fun_zone_router)

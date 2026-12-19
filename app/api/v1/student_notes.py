@@ -17,7 +17,7 @@ from app.core.security import (
 from app.db.session import get_db
 from app.models.rewards import StudentShopItem
 from app.models.student import Student
-from app.models.study import AIStudyNote, Chapter, StudyMaterial, Subject
+from app.models.study import AIStudyNote, Chapter, DirectStudyPdf, StudyMaterial, Subject
 from app.services.module_rounds_service import ensure_dino_accessories_seeded
 from app.schemas.student import (
     StudentProfileCompleteRequest,
@@ -26,6 +26,7 @@ from app.schemas.student import (
 )
 from app.schemas.study import (
     DiagramSpec,
+    DirectPdfViewerInfoOut,
     ExamQAItem,
     FormulaItem,
     MindMapSpec,
@@ -38,7 +39,11 @@ from app.schemas.study import (
     StudentPublishedNoteOut,
     StudentSubjectRef,
 )
-from app.services.blob_storage import load_material_blob_bytes, save_material_blob
+from app.services.blob_storage import (
+    load_direct_pdf_blob_bytes,
+    load_material_blob_bytes,
+    save_material_blob,
+)
 from app.services.games_service import sync_student_rewards_and_progress
 
 router = APIRouter(prefix="/student", tags=["student-notes"])
@@ -405,15 +410,40 @@ def get_student_published_notes(
         base_stmt.order_by(Subject.name.asc(), Chapter.chapter_number.asc(), AIStudyNote.note_order.asc())
     ).all()
 
-    subjects_map: dict[int, tuple[str, dict[int, StudentChapterRef]]] = {}
+    direct_pdf_rows = db.execute(
+        select(DirectStudyPdf, Subject, Chapter)
+        .join(Subject, DirectStudyPdf.subject_id == Subject.id)
+        .join(Chapter, DirectStudyPdf.chapter_id == Chapter.id)
+        .where(
+            DirectStudyPdf.class_level == student_class,
+            DirectStudyPdf.is_published.is_(True),
+        )
+        .order_by(
+            Subject.name.asc(),
+            Chapter.chapter_number.asc(),
+            DirectStudyPdf.published_at.desc(),
+            DirectStudyPdf.created_at.desc(),
+        )
+    ).all()
+
+    subjects_map: dict[int, tuple[str, str, dict[int, StudentChapterRef]]] = {}
     for _, subj, chap in all_published_rows:
         if subj.id not in subjects_map:
-            subjects_map[subj.id] = (subj.name, subj.education_board, {})  # type: ignore[assignment]
-        subjects_map[subj.id][2][chap.id] = StudentChapterRef(  # type: ignore[index]
+            subjects_map[subj.id] = (subj.name, subj.education_board, {})
+        subjects_map[subj.id][2][chap.id] = StudentChapterRef(
             id=chap.id,
             chapter_number=chap.chapter_number,
             title=chap.title,
         )
+    for _, subj, chap in direct_pdf_rows:
+        if subj.id not in subjects_map:
+            subjects_map[subj.id] = (subj.name, subj.education_board, {})
+        if chap.id not in subjects_map[subj.id][2]:
+            subjects_map[subj.id][2][chap.id] = StudentChapterRef(
+                id=chap.id,
+                chapter_number=chap.chapter_number,
+                title=chap.title,
+            )
 
     subjects = [
         StudentSubjectRef(
@@ -422,7 +452,7 @@ def get_student_published_notes(
             education_board=board,
             chapters=sorted(chaps.values(), key=lambda c: c.chapter_number),
         )
-        for sid, (sname, board, chaps) in sorted(subjects_map.items(), key=lambda item: item[1][0])  # type: ignore[misc]
+        for sid, (sname, board, chaps) in sorted(subjects_map.items(), key=lambda item: item[1][0])
     ]
 
     normalized_section = (section_type or "").strip().lower()
@@ -507,12 +537,31 @@ def get_student_published_notes(
                     chapter_id=m.chapter_id,
                     education_board=m.education_board,
                     language=m.language,  # type: ignore[arg-type]
+                    material_type="ai_smart_notes",
                     smart_notes_page_count=smart_pages,
                     published_notes_count=len(mat_notes),
                     published_version=max(1, int(m.published_version or 1)),
                     published_at=m.published_at,
                 )
             )
+
+    for dp, _subj_ref, _chap_ref in direct_pdf_rows:
+        material_refs.append(
+            StudentMaterialRef(
+                id=dp.id,
+                title=dp.title,
+                subject_id=dp.subject_id,
+                chapter_id=dp.chapter_id,
+                education_board=dp.education_board,
+                language=dp.language,  # type: ignore[arg-type]
+                material_type="direct_pdf",
+                description=dp.description,
+                smart_notes_page_count=max(1, int(dp.page_count or 1)),
+                published_notes_count=0,
+                published_version=1,
+                published_at=dp.published_at,
+            )
+        )
 
     return StudentNotesFeedResponse(
         student_name=str(student.get("name", "Student")),
@@ -685,6 +734,122 @@ def download_student_handwritten_pdf(
         headers={
             "Content-Disposition": f'inline; filename="{safe_name}"',
             "Cache-Control": "no-store, private",
+        },
+    )
+
+
+def _load_published_direct_pdf_bundle(
+    db: Session,
+    student_class: int,
+    direct_pdf_id: int,
+    settings: Settings,
+) -> tuple[DirectStudyPdf, Subject, Chapter, bytes]:
+    pair = db.execute(
+        select(DirectStudyPdf, Subject, Chapter)
+        .join(Subject, DirectStudyPdf.subject_id == Subject.id)
+        .join(Chapter, DirectStudyPdf.chapter_id == Chapter.id)
+        .where(DirectStudyPdf.id == direct_pdf_id)
+    ).first()
+    if pair is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Direct PDF study material not found.",
+        )
+
+    dp, subject, chapter = pair
+    if int(dp.class_level) != int(student_class):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Access denied: you can only view study materials for Class {student_class}.",
+        )
+    if not dp.is_published:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="This study PDF is not published yet.",
+        )
+
+    pdf_bytes = load_direct_pdf_blob_bytes(
+        db,
+        direct_pdf_id=dp.id,
+        filename=dp.stored_filename,
+        local_dir=Path(settings.DIRECT_PDF_DIR),
+    )
+    if pdf_bytes is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Published Direct PDF file is unavailable.",
+        )
+    return dp, subject, chapter, pdf_bytes
+
+
+@router.get(
+    "/notes/direct-pdf/{direct_pdf_id}/viewer-info",
+    response_model=DirectPdfViewerInfoOut,
+    summary="Metadata & page count for integrated read-only student Direct PDF viewer",
+)
+def get_student_direct_pdf_viewer_info(
+    direct_pdf_id: int,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    student: dict[str, Any] = Depends(require_student),
+) -> DirectPdfViewerInfoOut:
+    student_class = int(student["class_level"])
+    dp, subject, chapter, pdf_bytes = _load_published_direct_pdf_bundle(
+        db, student_class, direct_pdf_id, settings
+    )
+    import pymupdf as fitz
+
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+        page_count = doc.page_count
+
+    return DirectPdfViewerInfoOut(
+        direct_pdf_id=dp.id,
+        title=dp.title,
+        class_level=dp.class_level,
+        education_board=dp.education_board,
+        subject_name=subject.name,
+        chapter_number=chapter.chapter_number,
+        chapter_title=chapter.title,
+        language=dp.language,  # type: ignore[arg-type]
+        description=dp.description,
+        original_filename=dp.original_filename,
+        page_count=page_count,
+        published_at=dp.published_at,
+    )
+
+
+@router.get(
+    "/notes/direct-pdf/{direct_pdf_id}/viewer-page/{page_number}",
+    summary="Render a single page of a published Direct PDF as a read-only PNG",
+)
+def render_student_direct_pdf_page(
+    direct_pdf_id: int,
+    page_number: int,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    student: dict[str, Any] = Depends(require_student),
+) -> Response:
+    student_class = int(student["class_level"])
+    _, _, _, source_bytes = _load_published_direct_pdf_bundle(
+        db, student_class, direct_pdf_id, settings
+    )
+    import pymupdf as fitz
+
+    with fitz.open(stream=source_bytes, filetype="pdf") as doc:
+        if page_number < 1 or page_number > doc.page_count:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Page {page_number} is out of range (1–{doc.page_count}).",
+            )
+        pixmap = doc[page_number - 1].get_pixmap(dpi=150, alpha=False)
+        png_bytes = pixmap.tobytes("png")
+
+    return Response(
+        content=png_bytes,
+        media_type="image/png",
+        headers={
+            "Cache-Control": "no-store, private",
+            "X-Content-Type-Options": "nosniff",
         },
     )
 
