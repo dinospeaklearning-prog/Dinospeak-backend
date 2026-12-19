@@ -755,8 +755,8 @@ def evaluate_pronunciation_word(
     payload: PronunciationWordEvaluateRequest,
     settings: Settings,
 ) -> PronunciationWordEvaluateResponse:
-    """Evaluate a single Pronunciation Practice word using Gemini guidance when available, keeping match checks grounded."""
-    local_res = _evaluate_pronunciation_word_locally(
+    """Evaluate Pronunciation Practice locally using grounded speech verification and syllable guidance without burning Gemini quota."""
+    return _evaluate_pronunciation_word_locally(
         target_word=payload.target_word,
         recognized_word=payload.recognized_word,
         phonetic=payload.phonetic,
@@ -765,54 +765,6 @@ def evaluate_pronunciation_word(
         has_audio_recording=payload.has_audio_recording,
         language=payload.language,
     )
-    rec_raw = " ".join((payload.recognized_word or "").strip().split())
-    if not rec_raw or not settings.GEMINI_API_KEY:
-        return local_res
-
-    lang_note = (
-        "Write feedback_points and pronunciation_guidance in simple Tamil (தமிழ்) with clear English phonetics."
-        if payload.language == "ta"
-        else "Write feedback_points and pronunciation_guidance in friendly, encouraging English."
-    )
-    prompt = (
-        f"You are DinoSpeak's Pronunciation Coach for a Class {class_level} student.\n"
-        f"{lang_note}\n"
-        f"Do not invent acoustic scores or pretend to hear audio waveforms. Base guidance strictly on:\n"
-        f"- Target word: {payload.target_word} ({payload.phonetic}, syllables: {payload.syllables})\n"
-        f"- Speech-to-text recognized text: {rec_raw}\n"
-        f"- Match status: {local_res.match_status}\n\n"
-        "Return strict JSON:\n"
-        '- "feedback_points": 2-3 honest bullets comparing the recognized word to the target word, syllable stress, and encouragement\n'
-        '- "pronunciation_guidance": one concrete tip on mouth position, silent letters, or syllable emphasis'
-    )
-    res = call_gemini_generate_content(
-        api_key=settings.GEMINI_API_KEY,
-        model=settings.GEMINI_MODEL,
-        max_rpm=settings.GEMINI_MAX_RPM,
-        payload={
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.25},
-        },
-        timeout=15.0,
-    )
-    if res.ok and res.text:
-        try:
-            parsed = _GeminiPronunciationEval.model_validate(parse_gemini_json(res.text))
-            resolved = res.model_used or settings.GEMINI_MODEL
-            return PronunciationWordEvaluateResponse(
-                matched=local_res.matched,
-                recognized_word=local_res.recognized_word,
-                target_word=local_res.target_word,
-                match_status=local_res.match_status,
-                headline=local_res.headline,
-                feedback_points=parsed.feedback_points[:3],
-                pronunciation_guidance=parsed.pronunciation_guidance,
-                limitation_note=local_res.limitation_note,
-                engine_source=f"gemini:{resolved}",
-            )
-        except Exception:
-            pass
-    return local_res
 
 
 def grade_and_submit_module_round(
@@ -1237,7 +1189,8 @@ def run_module_ai_coach(
         engine_source="dinospeak-local-coach",
     )
 
-    if not settings.GEMINI_API_KEY:
+    # Hints and predefined question explanations ALWAYS resolve locally (never spend Gemini quota on Hints or static MCQ answers).
+    if payload.action in {"hint", "explain"} or not settings.GEMINI_API_KEY:
         return local_resp
 
     module_focus = {
