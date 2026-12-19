@@ -35,6 +35,7 @@ from app.schemas.study import (
     ChapterCreate,
     ChapterOut,
     DiagramSpec,
+    DirectPdfUpdateRequest,
     ExamQAItem,
     FormulaItem,
     GenerateNotesResponse,
@@ -979,6 +980,72 @@ def list_materials(
         )
         for mat, subj, chap in rows
     ]
+
+
+@router.patch("/materials/{material_id}", response_model=StudyMaterialOut)
+def update_material_metadata(
+    material_id: int,
+    payload: DirectPdfUpdateRequest,
+    db: Session = Depends(get_db),
+    _: dict[str, Any] = Depends(require_admin),
+    settings: Settings = Depends(get_settings),
+) -> StudyMaterialOut:
+    material = db.get(StudyMaterial, material_id)
+    if material is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Study material not found.")
+
+    next_class = payload.class_level if payload.class_level is not None else material.class_level
+    next_subject_id = payload.subject_id if payload.subject_id is not None else material.subject_id
+    next_chapter_id = payload.chapter_id if payload.chapter_id is not None else material.chapter_id
+
+    subject = db.get(Subject, next_subject_id)
+    if subject is None or subject.class_level != next_class:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Selected subject does not match the chosen class level.",
+        )
+    chapter = db.get(Chapter, next_chapter_id)
+    if chapter is None or chapter.subject_id != subject.id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Selected chapter does not belong to the chosen subject.",
+        )
+
+    material.class_level = next_class
+    material.subject_id = subject.id
+    material.chapter_id = chapter.id
+    if payload.education_board is not None:
+        material.education_board = payload.education_board.strip() or material.education_board
+    if payload.title is not None and len(payload.title.strip()) >= 2:
+        material.title = payload.title.strip()
+    if payload.language is not None:
+        material.language = payload.language
+
+    notes = list(
+        db.execute(select(AIStudyNote).where(AIStudyNote.material_id == material.id))
+        .scalars()
+        .all()
+    )
+    for note in notes:
+        note.class_level = next_class
+        note.subject_id = subject.id
+        note.chapter_id = chapter.id
+        if payload.language is not None:
+            note.language = payload.language
+
+    if material.is_published and notes:
+        _sync_published_snapshot(
+            db=db,
+            material=material,
+            subject=subject,
+            chapter=chapter,
+            settings=settings,
+        )
+
+    db.commit()
+    db.refresh(material)
+    pub_cnt = sum(1 for n in notes if n.is_published)
+    return _material_to_out(material, subject, chapter, len(notes), pub_cnt)
 
 
 @router.delete("/materials/{material_id}", status_code=status.HTTP_204_NO_CONTENT)
