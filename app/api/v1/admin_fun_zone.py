@@ -1,6 +1,7 @@
 """Admin Portal API endpoints for Dino Fun Zone content management & media uploads."""
 
 from pathlib import Path
+import mimetypes
 from typing import Any
 import uuid
 
@@ -14,6 +15,7 @@ from app.core.security import require_admin
 from app.db.session import get_db
 from app.models.fun_zone import (
     FunDrawingTemplate,
+    FunMediaBlob,
     FunRhyme,
     FunStory,
     FunStoryPage,
@@ -47,6 +49,7 @@ _ALLOWED_VIDEO_EXT = {".mp4", ".webm"}
 async def admin_upload_fun_media(
     file: UploadFile = File(...),
     media_type: str = "image",
+    db: Session = Depends(get_db),
     _: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, str]:
     raw_name = Path(file.filename or "asset").name
@@ -72,6 +75,19 @@ async def admin_upload_fun_media(
     FUN_UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
     saved_name = f"fz_{media_type}_{uuid.uuid4().hex[:12]}{ext}"
     (FUN_UPLOADS_DIR / saved_name).write_bytes(content)
+
+    guessed_mime, _ = mimetypes.guess_type(saved_name)
+    content_type = file.content_type or guessed_mime or "application/octet-stream"
+    db.add(
+        FunMediaBlob(
+            filename=saved_name,
+            media_type=media_type,
+            content_type=content_type,
+            file_size=len(content),
+            file_bytes=content,
+        )
+    )
+    db.commit()
     return {"url": f"/student/fun-zone/media/uploads/{saved_name}"}
 
 

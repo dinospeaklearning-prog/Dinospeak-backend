@@ -15,6 +15,7 @@ from app.core.security import require_student
 from app.db.session import get_db
 from app.models.fun_zone import (
     FunDrawingTemplate,
+    FunMediaBlob,
     FunRhyme,
     FunStory,
     FunStoryPage,
@@ -79,9 +80,13 @@ def _range_media_response(file_path: Path, media_type: str, range_header: str | 
         parts = spec.split("-", 1)
         try:
             start = int(parts[0]) if parts[0] else 0
-            end = int(parts[1]) if len(parts) > 1 and parts[1] else file_size - 1
+            open_ended = len(parts) <= 1 or not parts[1]
+            end = int(parts[1]) if not open_ended else file_size - 1
         except ValueError:
             raise HTTPException(status_code=status.HTTP_416_RANGE_NOT_SATISFIABLE, detail="Invalid Range header")
+        if open_ended and (end - start + 1) > 2 * 1024 * 1024:
+            # Cap single partial slice at 2 MB so multi-MB MP4s stream safely within serverless payload limits
+            end = min(file_size - 1, start + 2 * 1024 * 1024 - 1)
         if start < 0 or end >= file_size or start > end:
             raise HTTPException(
                 status_code=status.HTTP_416_RANGE_NOT_SATISFIABLE,
@@ -178,8 +183,16 @@ def get_fun_zone_media(
 
     if kind == "uploads":
         path = (FUN_UPLOADS_DIR / safe_name).resolve()
-        if not str(path).startswith(str(FUN_UPLOADS_DIR)) or not path.exists():
+        if not str(path).startswith(str(FUN_UPLOADS_DIR)):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Asset not found.")
+        if not path.exists():
+            blob = db.execute(
+                select(FunMediaBlob).where(FunMediaBlob.filename == safe_name)
+            ).scalar_one_or_none()
+            if blob is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Asset not found.")
+            FUN_UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(blob.file_bytes)
         guessed, _ = mimetypes.guess_type(str(path))
         return _range_media_response(path, guessed or "application/octet-stream", range_hdr)
 
@@ -725,6 +738,7 @@ def list_fun_stories(
                 cover_key=st.cover_key,
                 cover_image_url=st.cover_image_url,
                 video_url=st.video_url or f"/student/fun-zone/media/story_cartoon/{st.code}.mp4",
+                has_real_cartoon_video=bool(st.video_url),
                 subtitles_vtt=st.subtitles_vtt,
                 moral_en=st.moral_en,
                 moral_ta=st.moral_ta,
@@ -808,6 +822,7 @@ def get_fun_story_detail(
             cover_key=st.cover_key,
             cover_image_url=st.cover_image_url,
             video_url=effective_video_url,
+            has_real_cartoon_video=bool(st.video_url),
             subtitles_vtt=effective_vtt,
             moral_en=st.moral_en,
             moral_ta=st.moral_ta,
@@ -1044,6 +1059,7 @@ def list_fun_rhymes(
                 audio_url=rh.audio_url,
                 video_url=rh.video_url or f"/student/fun-zone/media/rhyme_cartoon/{rh.code}.mp4",
                 has_vocal_track=rh.has_vocal_track,
+                has_real_cartoon_video=bool(rh.video_url),
                 duration_seconds=rh.duration_seconds,
                 lyrics_timed_json=list(rh.lyrics_timed_json or []),
                 class_min=rh.class_min,

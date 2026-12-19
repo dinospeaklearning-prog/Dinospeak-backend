@@ -133,6 +133,7 @@ class StorySummaryOut(BaseModel):
     cover_key: str
     cover_image_url: str | None = None
     video_url: str | None = None
+    has_real_cartoon_video: bool = False
     subtitles_vtt: str | None = None
     moral_en: str
     moral_ta: str
@@ -205,6 +206,7 @@ class RhymeOut(BaseModel):
     audio_url: str | None = None
     video_url: str | None = None
     has_vocal_track: bool = False
+    has_real_cartoon_video: bool = False
     duration_seconds: float
     lyrics_timed_json: list[dict[str, Any]]
     class_min: int
@@ -287,6 +289,7 @@ class AdminStoryUpsertRequest(BaseModel):
     cover_key: str = "kind_dino"
     cover_image_url: str | None = None
     video_url: str | None = None
+    has_real_cartoon_video: bool = False
     subtitles_vtt: str | None = None
     moral_en: str = ""
     moral_ta: str = ""
@@ -309,6 +312,7 @@ class AdminRhymeUpsertRequest(BaseModel):
     audio_url: str | None = None
     video_url: str | None = None
     has_vocal_track: bool = False
+    has_real_cartoon_video: bool = False
     duration_seconds: float = Field(default=28.0, ge=5.0, le=600.0)
     lyrics_timed_json: list[dict[str, Any]] = Field(default_factory=list)
     class_min: int = Field(default=1, ge=1, le=12)

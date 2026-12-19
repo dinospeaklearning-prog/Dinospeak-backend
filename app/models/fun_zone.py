@@ -10,6 +10,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
+    LargeBinary,
     SmallInteger,
     String,
     Text,
@@ -293,5 +294,21 @@ class FunStudentLessonProgress(Base):
     xp_awarded: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     coins_awarded: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     completed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class FunMediaBlob(Base):
+    """Persistent PostgreSQL binary backing for Admin-uploaded Fun Zone images, audio, and cartoon videos."""
+
+    __tablename__ = "fun_media_blobs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    filename: Mapped[str] = mapped_column(String(160), nullable=False, unique=True, index=True)
+    media_type: Mapped[str] = mapped_column(String(24), nullable=False, server_default="image")
+    content_type: Mapped[str] = mapped_column(String(80), nullable=False, server_default="application/octet-stream")
+    file_size: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    file_bytes: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

@@ -19,6 +19,7 @@ from app.models.adventure import (
 )
 from app.models.fun_zone import (
     FunDrawingTemplate,
+    FunMediaBlob,
     FunRhyme,
     FunStory,
     FunStoryPage,
@@ -100,4 +101,5 @@ __all__ = [
     "FunRhyme",
     "FunStudentRhymeProgress",
     "FunStudentLessonProgress",
+    "FunMediaBlob",
 ]
