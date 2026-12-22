@@ -135,7 +135,34 @@ class TeacherClassAssignment(Base):
     role_label: Mapped[str] = mapped_column(
         String(40), nullable=False, server_default="primary"
     )
+    assigned_by_admin: Mapped[str] = mapped_column(
+        String(80), nullable=False, server_default="admin"
+    )
     assigned_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class AcademyClassHistory(Base):
+    """Audit & schedule change history for assigned/scheduled classes (never permanently deleted)."""
+
+    __tablename__ = "academy_class_history"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    class_id: Mapped[int] = mapped_column(
+        ForeignKey("academy_classes.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    teacher_id: Mapped[int | None] = mapped_column(
+        ForeignKey("teacher_accounts.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    admin_username: Mapped[str] = mapped_column(String(80), nullable=False)
+    action: Mapped[str] = mapped_column(String(48), nullable=False, index=True)
+    detail: Mapped[str] = mapped_column(String(400), nullable=False, server_default="")
+    created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 

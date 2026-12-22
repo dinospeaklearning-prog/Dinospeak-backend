@@ -278,6 +278,8 @@ def create_admin_teacher(
 
 
 def _build_teacher_detail(db: Session, teacher: TeacherAccount) -> AdminTeacherDetailOut:
+    from app.api.v1.admin_scheduling import serialize_scheduled_class
+
     assigned_rows = list(
         db.execute(
             select(AcademyClass)
@@ -286,7 +288,7 @@ def _build_teacher_detail(db: Session, teacher: TeacherAccount) -> AdminTeacherD
                 TeacherClassAssignment.academy_class_id == AcademyClass.id,
             )
             .where(TeacherClassAssignment.teacher_id == teacher.id)
-            .order_by(AcademyClass.class_level.asc(), AcademyClass.id.asc())
+            .order_by(AcademyClass.scheduled_at.desc().nullslast(), AcademyClass.id.desc())
         ).scalars().all()
     )
 
@@ -320,33 +322,29 @@ def _build_teacher_detail(db: Session, teacher: TeacherAccount) -> AdminTeacherD
         quizzes_count = int(
             db.execute(
                 select(func.count(AcademyAssignment.id)).where(
-                    AcademyAssignment.class_id.in_(class_ids),
-                    AcademyAssignment.assignment_type == "quiz",
+                    AcademyAssignment.academy_class_id.in_(class_ids),
+                    AcademyAssignment.kind == "quiz",
                 )
             ).scalar_one()
         )
 
     assigned_dtos = [
-        TeacherAssignedClassOut(
-            id=c.id,
-            code=c.code,
-            title=c.title,
-            tamil_title=c.tamil_title or "",
-            class_level=c.class_level,
-            class_label=f"Class {c.class_level}",
-            subject=c.subject,
-            topic=c.topic or c.chapter or "",
-            board=c.board or "",
-            class_type=c.class_type,
-            status=c.status,
-            scheduled_at=c.scheduled_at,
-            duration_minutes=c.duration_minutes,
+        serialize_scheduled_class(
+            c,
+            teacher=teacher,
             student_count=int(ent_counts.get(c.id, 0)),
         )
         for c in assigned_rows
     ]
 
-    conducted = sum(1 for c in assigned_rows if (c.status or "").lower() in {"ended", "completed"})
+    todays_cnt = sum(
+        1 for d in assigned_dtos if d.is_today and (d.status or "").lower() not in {"cancelled", "draft"}
+    )
+    upcoming_cnt = sum(
+        1 for d in assigned_dtos if d.display_status == "Upcoming" and (d.status or "").lower() not in {"cancelled", "draft"}
+    )
+    conducted = sum(1 for d in assigned_dtos if (d.status or "").lower() in {"ended", "completed"})
+    cancelled_cnt = sum(1 for d in assigned_dtos if (d.status or "").lower() == "cancelled")
 
     audit_rows = list(
         db.execute(
@@ -361,7 +359,11 @@ def _build_teacher_detail(db: Session, teacher: TeacherAccount) -> AdminTeacherD
         teacher=_to_summary(teacher),
         bio=teacher.bio or "",
         stats=AdminTeacherProfileStatsOut(
-            assigned_classes_count=len(assigned_rows),
+            assigned_classes_count=len(assigned_dtos),
+            todays_classes_count=todays_cnt,
+            upcoming_classes_count=upcoming_cnt,
+            completed_classes_count=conducted,
+            cancelled_classes_count=cancelled_cnt,
             total_students_count=unique_students,
             attendance_avg_percent=None,
             classes_conducted_count=conducted,

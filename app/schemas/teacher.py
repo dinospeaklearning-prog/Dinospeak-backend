@@ -69,6 +69,13 @@ class TeacherPasswordChangeRequest(BaseModel):
     current_password: str = Field(..., min_length=1, max_length=200)
     new_password: str = Field(..., min_length=8, max_length=200)
 
+    @field_validator("new_password")
+    @classmethod
+    def _strong_pw(cls, val: str) -> str:
+        if len(val) < 8 or not any(c.isalpha() for c in val) or not any(c.isdigit() for c in val):
+            raise ValueError("New password must be 8+ characters with both letters and numbers.")
+        return val
+
 
 class TeacherAssignedClassOut(BaseModel):
     id: int
@@ -78,19 +85,39 @@ class TeacherAssignedClassOut(BaseModel):
     class_level: int
     class_label: str
     subject: str
+    chapter: str = ""
     topic: str = ""
+    description: str = ""
     board: str = ""
+    language: str = "en"
     class_type: str = "live"
     status: str = "scheduled"
+    display_status: str = "Scheduled"
+    is_today: bool = False
+    is_published: bool = True
     scheduled_at: datetime | None = None
+    end_at: datetime | None = None
+    scheduled_date_ist: str = ""
+    start_time_ist: str = ""
+    end_time_ist: str = ""
     duration_minutes: int = 30
+    max_participants: int = 40
     student_count: int = 0
+    teacher_id: int | None = None
+    teacher_code: str = ""
+    teacher_name: str = ""
+    teacher_photo_url: str | None = None
+    cancel_reason: str | None = None
+    live_classroom_available: bool = False
+    live_classroom_note: str = "Live classroom will be available in Step 5"
 
 
 class TeacherStatsOut(BaseModel):
+    total_assigned_classes: int = 0
     todays_classes_count: int = 0
     upcoming_classes_count: int = 0
     completed_classes_count: int = 0
+    cancelled_classes_count: int = 0
     assigned_classes_count: int = 0
     my_students_count: int = 0
     attendance_percent: int | None = None
@@ -270,6 +297,10 @@ class AdminTeacherAuditItem(BaseModel):
 
 class AdminTeacherProfileStatsOut(BaseModel):
     assigned_classes_count: int = 0
+    todays_classes_count: int = 0
+    upcoming_classes_count: int = 0
+    completed_classes_count: int = 0
+    cancelled_classes_count: int = 0
     total_students_count: int = 0
     attendance_avg_percent: int | None = None
     classes_conducted_count: int = 0

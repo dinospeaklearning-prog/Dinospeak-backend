@@ -73,14 +73,21 @@ def _teacher_to_profile(teacher: TeacherAccount) -> TeacherProfileOut:
     )
 
 
-def _load_assigned_classes(db: Session, teacher_id: int) -> list[TeacherAssignedClassOut]:
+def _load_assigned_classes(db: Session, teacher: TeacherAccount) -> list[TeacherAssignedClassOut]:
+    from app.api.v1.admin_scheduling import serialize_scheduled_class
+
+    # Only published (is_published == True) and non-draft classes appear in the Teacher Portal
     rows = db.execute(
         select(AcademyClass)
         .join(
             TeacherClassAssignment,
             TeacherClassAssignment.academy_class_id == AcademyClass.id,
         )
-        .where(TeacherClassAssignment.teacher_id == teacher_id)
+        .where(
+            TeacherClassAssignment.teacher_id == teacher.id,
+            AcademyClass.is_published.is_(True),
+            AcademyClass.status != "draft",
+        )
         .order_by(AcademyClass.scheduled_at.asc().nullslast(), AcademyClass.id.asc())
     ).scalars().all()
 
@@ -102,27 +109,14 @@ def _load_assigned_classes(db: Session, teacher_id: int) -> list[TeacherAssigned
         ).all()
     )
 
-    out: list[TeacherAssignedClassOut] = []
-    for c in rows:
-        out.append(
-            TeacherAssignedClassOut(
-                id=c.id,
-                code=c.code,
-                title=c.title,
-                tamil_title=c.tamil_title or "",
-                class_level=c.class_level,
-                class_label=f"Class {c.class_level}",
-                subject=c.subject,
-                topic=c.topic or c.chapter or "",
-                board=c.board or "",
-                class_type=c.class_type,
-                status=c.status,
-                scheduled_at=c.scheduled_at,
-                duration_minutes=c.duration_minutes,
-                student_count=int(ent_counts.get(c.id, 0)),
-            )
+    return [
+        serialize_scheduled_class(
+            c,
+            teacher=teacher,
+            student_count=int(ent_counts.get(c.id, 0)),
         )
-    return out
+        for c in rows
+    ]
 
 
 @router.post(
@@ -222,30 +216,27 @@ def get_teacher_dashboard(
     if teacher is None or not teacher.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Teacher account not found.")
 
-    all_assigned = _load_assigned_classes(db, teacher.id)
-    now_utc = datetime.now(timezone.utc)
-    today_date = now_utc.date()
+    all_assigned = _load_assigned_classes(db, teacher)
 
     todays_classes: list[TeacherAssignedClassOut] = []
     upcoming_classes: list[TeacherAssignedClassOut] = []
     completed_classes: list[TeacherAssignedClassOut] = []
+    cancelled_classes: list[TeacherAssignedClassOut] = []
 
     for item in all_assigned:
         st = (item.status or "").lower()
         if st in {"ended", "completed"}:
             completed_classes.append(item)
             continue
-        if st in {"cancelled", "archived"}:
+        if st == "cancelled":
+            cancelled_classes.append(item)
             continue
-        sched = item.scheduled_at
-        if sched is not None:
-            sched_utc = sched.replace(tzinfo=timezone.utc) if sched.tzinfo is None else sched.astimezone(timezone.utc)
-            if sched_utc.date() == today_date or st == "live":
-                todays_classes.append(item)
-            elif sched_utc.date() > today_date:
-                upcoming_classes.append(item)
-        elif st == "live":
+        if st == "archived":
+            continue
+        if item.is_today:
             todays_classes.append(item)
+        elif item.display_status == "Upcoming":
+            upcoming_classes.append(item)
 
     unique_student_ids: set[int] = set()
     if all_assigned:
@@ -263,10 +254,12 @@ def get_teacher_dashboard(
     return TeacherDashboardOut(
         teacher=_teacher_to_profile(teacher),
         stats=TeacherStatsOut(
+            total_assigned_classes=len(all_assigned),
             todays_classes_count=len(todays_classes),
             upcoming_classes_count=len(upcoming_classes),
             completed_classes_count=len(completed_classes),
-            assigned_classes_count=len(all_assigned) - len(completed_classes),
+            cancelled_classes_count=len(cancelled_classes),
+            assigned_classes_count=len(all_assigned) - len(completed_classes) - len(cancelled_classes),
             my_students_count=len(unique_student_ids),
             attendance_percent=None,
         ),
@@ -279,17 +272,48 @@ def get_teacher_dashboard(
 
 @router.get("/classes", response_model=TeacherClassesListOut)
 def get_teacher_classes(
+    class_level: int | None = Query(default=None, ge=1, le=12),
+    subject: str = Query(default="all"),
+    status_filter: str = Query(default="all", alias="status"),
+    search: str = Query(default="", max_length=120),
     teacher_claims: dict[str, Any] = Depends(require_teacher),
     db: Session = Depends(get_db),
 ) -> TeacherClassesListOut:
-    teacher_id = int(teacher_claims["teacher_id"])
-    all_assigned = _load_assigned_classes(db, teacher_id)
+    teacher = db.get(TeacherAccount, int(teacher_claims["teacher_id"]))
+    if teacher is None or not teacher.is_active:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Teacher account not found.")
+
+    all_assigned = _load_assigned_classes(db, teacher)
+    clean_subj = subject.strip().lower()
+    clean_stat = status_filter.strip().lower()
+    clean_search = " ".join(search.strip().lower().split())
+
     assigned: list[TeacherAssignedClassOut] = []
     completed: list[TeacherAssignedClassOut] = []
     for item in all_assigned:
-        if (item.status or "").lower() in {"ended", "completed"}:
+        st = (item.status or "").lower()
+        if st == "archived":
+            continue
+        if class_level is not None and item.class_level != class_level:
+            continue
+        if clean_subj and clean_subj != "all" and item.subject.lower() != clean_subj:
+            continue
+        if clean_stat and clean_stat != "all":
+            if clean_stat == "today" and not item.is_today:
+                continue
+            elif clean_stat == "upcoming" and item.display_status != "Upcoming":
+                continue
+            elif clean_stat == "ready_to_start" and item.display_status != "Ready to Start":
+                continue
+            elif clean_stat in {"scheduled", "completed", "cancelled"} and st != clean_stat:
+                continue
+        if clean_search:
+            hay = f"{item.title} {item.subject} {item.chapter} {item.topic} {item.board} {item.class_label}".lower()
+            if clean_search not in hay:
+                continue
+        if st in {"ended", "completed"}:
             completed.append(item)
-        elif (item.status or "").lower() not in {"cancelled", "archived"}:
+        else:
             assigned.append(item)
     return TeacherClassesListOut(assigned_classes=assigned, completed_classes=completed)
 

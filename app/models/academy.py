@@ -49,7 +49,12 @@ class AcademyClass(Base):
     video_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     materials_json: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, server_default="[]")
     scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    end_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     duration_minutes: Mapped[int] = mapped_column(Integer, nullable=False, server_default="30")
+    max_participants: Mapped[int] = mapped_column(Integer, nullable=False, server_default="40")
+    timezone_name: Mapped[str] = mapped_column(String(64), nullable=False, server_default="Asia/Kolkata")
+    cancel_reason: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     required_xp: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     reward_xp: Mapped[int] = mapped_column(Integer, nullable=False, server_default="50")
     # status: draft | scheduled | live | ended | cancelled | archived | published

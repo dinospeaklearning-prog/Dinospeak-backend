@@ -9,6 +9,7 @@ from app.api.v1.admin_engagement import router as admin_engagement_router
 from app.api.v1.admin_fun_zone import router as admin_fun_zone_router
 from app.api.v1.admin_learning import router as admin_learning_router
 from app.api.v1.admin_rounds import router as admin_rounds_router
+from app.api.v1.admin_scheduling import router as admin_scheduling_router
 from app.api.v1.admin_study import router as admin_study_router
 from app.api.v1.admin_teachers import router as admin_teachers_router
 from app.api.v1.health import router as health_router
@@ -34,6 +35,7 @@ api_v1_router.include_router(admin_learning_router)
 api_v1_router.include_router(admin_engagement_router)
 api_v1_router.include_router(admin_fun_zone_router)
 api_v1_router.include_router(admin_teachers_router)
+api_v1_router.include_router(admin_scheduling_router)
 api_v1_router.include_router(student_notes_router)
 api_v1_router.include_router(student_learning_router)
 api_v1_router.include_router(student_speaking_router)
