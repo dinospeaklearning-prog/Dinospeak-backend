@@ -53,7 +53,6 @@ from app.schemas.study import (
     SubjectOut,
 )
 from app.services.ai_notes import (
-    GeminiQuotaPausedError,
     StickyNoteDraft,
     format_generation_method_label,
     run_smart_notes_pipeline,
@@ -589,40 +588,23 @@ def _generate_and_persist_notes(
         material.chunk_cache = dict(cache)
         db.commit()
 
-    try:
-        pipeline_out = run_smart_notes_pipeline(
-            extracted_text=material.extracted_text,
-            subject_name=subject.name,
-            chapter_title=chapter.title,
-            class_level=material.class_level,
-            settings=settings,
-            education_board=material.education_board,
-            language=material.language,  # type: ignore[arg-type]
-            pages_metadata=list(material.extracted_pages or []),
-            existing_inventory=list(material.heading_inventory or []),
-            existing_chunk_cache=existing_cache,
-            is_scanned_pdf=material.is_scanned_pdf,
-            rendered_page_count=material.rendered_page_count,
-            scanned_dir=scanned_dir,
-            allow_fallback=allow_fallback,
-            on_stage=_on_stage,
-        )
-    except GeminiQuotaPausedError as paused:
-        material.processing_stage = "paused_quota"
-        material.generation_status = "paused_quota"
-        material.processing_error = str(paused)
-        material.generation_stage_label = (
-            f"Paused (Free-Tier Limit) at {paused.processed_pages}/{paused.total_pages} pages — "
-            f"Resume or use Local Fallback"
-        )
-        material.processed_page_count = paused.processed_pages
-        material.progress_percent = max(
-            15,
-            min(90, int((paused.completed_chunks / max(1, paused.total_chunks)) * 80)),
-        )
-        material.chunk_cache = dict(paused.chunk_cache)
-        db.commit()
-        raise
+    pipeline_out = run_smart_notes_pipeline(
+        extracted_text=material.extracted_text,
+        subject_name=subject.name,
+        chapter_title=chapter.title,
+        class_level=material.class_level,
+        settings=settings,
+        education_board=material.education_board,
+        language=material.language,  # type: ignore[arg-type]
+        pages_metadata=list(material.extracted_pages or []),
+        existing_inventory=list(material.heading_inventory or []),
+        existing_chunk_cache=existing_cache,
+        is_scanned_pdf=material.is_scanned_pdf,
+        rendered_page_count=material.rendered_page_count,
+        scanned_dir=scanned_dir,
+        allow_fallback=allow_fallback,
+        on_stage=_on_stage,
+    )
 
     material.processing_stage = "rendering"
     material.generation_stage_label = "Stage 9/10: Rendering colourful handwritten Smart Notes PDF..."
@@ -743,8 +725,6 @@ def _run_generation_background(
                     reuse_chunk_cache=reuse_chunk_cache,
                     allow_fallback=allow_fallback,
                 )
-            except GeminiQuotaPausedError:
-                pass
             except Exception as exc:
                 logger.exception("Background generation failed for material_id=%s", material_id)
                 bg_db.rollback()
@@ -908,8 +888,6 @@ async def upload_study_material(
                 settings=settings,
             )
             notes_count = len(created)
-        except GeminiQuotaPausedError:
-            pass
         except Exception as exc:
             db.rollback()
             material.processing_stage = "failed"
@@ -1204,37 +1182,15 @@ def _execute_generation_endpoint(
             notes=[],
         )
 
-    try:
-        created_notes, engine = _generate_and_persist_notes(
-            db=db,
-            material=material,
-            subject=subject,
-            chapter=chapter,
-            settings=settings,
-            reuse_chunk_cache=reuse_cache,
-            allow_fallback=allow_fallback,
-        )
-    except GeminiQuotaPausedError as paused:
-        return GenerateNotesResponse(
-            material_id=material.id,
-            engine=material.ai_engine_used,
-            generation_method_label=format_generation_method_label(material.ai_engine_used),
-            generation_status="paused_quota",
-            generation_stage_label=material.generation_stage_label,
-            progress_percent=material.progress_percent,
-            generated_count=0,
-            processed_page_count=paused.processed_pages,
-            generated_page_count=material.generated_page_count,
-            total_headings_count=material.total_headings_count,
-            covered_headings_count=material.covered_headings_count,
-            heading_coverage_percent=material.heading_coverage_percent,
-            missing_topics=list(material.missing_topics or []),
-            verification_status="pending",
-            verification_summary="Paused due to quota limit — resume before verification.",
-            is_fallback_only=material.is_fallback_only,
-            quality_report=_build_quality_report_out(material),
-            notes=[],
-        )
+    created_notes, engine = _generate_and_persist_notes(
+        db=db,
+        material=material,
+        subject=subject,
+        chapter=chapter,
+        settings=settings,
+        reuse_chunk_cache=reuse_cache,
+        allow_fallback=allow_fallback,
+    )
 
     return GenerateNotesResponse(
         material_id=material.id,

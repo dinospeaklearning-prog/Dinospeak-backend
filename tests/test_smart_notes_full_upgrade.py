@@ -280,11 +280,11 @@ def test_smart_notes_full_upgrade_workflow_quota_pause_resume_and_strict_securit
         _cleanup()
 
 
-def test_gemini_string_page_ref_sanitization_and_control_char_heading_filter() -> None:
-    """Regression test: Gemini string page_ref ('3, 4'), list summaries, and \\x07 headers never crash."""
+def test_structured_string_page_ref_sanitization_and_control_char_heading_filter() -> None:
+    """Regression test: String page_ref ('3, 4'), list summaries, and \\x07 headers never crash."""
     from app.services.pdf_extractor import extract_pdf_with_pymupdf
 
-    sanitized = ai_notes._sanitize_gemini_note_dict(
+    sanitized = ai_notes._sanitize_note_dict(
         {
             "title": "1.4\u2002\x07NEWTON'S LAWS OF MOTION",
             "summary": ["Force causes motion", "Inertia resists change in state"],

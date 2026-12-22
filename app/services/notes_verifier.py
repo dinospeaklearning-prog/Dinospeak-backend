@@ -17,7 +17,7 @@ from app.core.config import Settings
 from app.models.study import AIStudyNote, Chapter, StudyMaterial, Subject
 from app.services.ai_notes import (
     LOCAL_FALLBACK_PROVIDER,
-    _sanitize_gemini_note_dict,
+    _sanitize_note_dict,
     _sort_drafts_in_textbook_order,
     StickyNoteDraft,
 )
@@ -664,8 +664,7 @@ def auto_fix_detected_issues(
     uploaded_pdf_dir: Path,
 ) -> tuple[list[AIStudyNote], dict[str, Any], str, str]:
     """
-    Deterministically fix detected ordering, formatting, equation, ambiguity-flag, and missing-content gaps,
-    plus run at most one batched Free-Tier Gemini repair pass when critical source gaps remain.
+    Deterministically fix detected ordering, formatting, equation, ambiguity-flag, and missing-content gaps.
     Re-renders the draft PDF (never altering published snapshots) and re-verifies automatically.
     """
     # Refresh column-aware extraction metadata if original PDF is present and exercise tags are missing
@@ -744,7 +743,7 @@ def auto_fix_detected_issues(
     # 2. Re-sort rows in canonical textbook sequence using StickyNoteDraft sorter
     draft_pairs: list[tuple[StickyNoteDraft, AIStudyNote]] = []
     for row in rows:
-        san = _sanitize_gemini_note_dict(
+        san = _sanitize_note_dict(
             {
                 "title": row.title,
                 "summary": row.summary,
@@ -796,7 +795,7 @@ def auto_fix_detected_issues(
         settings=settings,
     )
 
-    # Final render & verification (100% local, zero Gemini API calls)
+    # Final render & verification (100% local, zero external API calls)
     import time
 
     import pymupdf as fitz

@@ -595,11 +595,6 @@ def evaluate_speaking_exercise(
     )
 
 
-class _GeminiPronunciationEval(_PydanticBaseModel):
-    feedback_points: list[str] = _PydanticField(..., min_length=1)
-    pronunciation_guidance: str = _PydanticField(..., min_length=3)
-
-
 def _evaluate_pronunciation_word_locally(
     *,
     target_word: str,
@@ -977,7 +972,7 @@ def transcribe_student_audio_bytes(
 ) -> AudioTranscribeResponse:
     """
     Free speech recognition using in-memory audio only (never stored to disk or DB).
-    Uses Gemini Free Tier when configured, and falls back seamlessly to open-source Apache-2.0 Vosk + Miniaudio.
+    Powered strictly by open-source Apache-2.0 Vosk + Miniaudio.
     Strictly returns verbatim spoken English words or empty transcript; never guesses or fakes expected answers.
     """
     if not audio_bytes or len(audio_bytes) < 700:
@@ -1061,7 +1056,7 @@ def evaluate_pronunciation_word(
     payload: PronunciationWordEvaluateRequest,
     settings: Settings,
 ) -> PronunciationWordEvaluateResponse:
-    """Evaluate Pronunciation Practice locally using grounded speech verification and syllable guidance without burning Gemini quota."""
+    """Evaluate Pronunciation Practice locally using grounded speech verification and syllable guidance."""
     return _evaluate_pronunciation_word_locally(
         target_word=payload.target_word,
         recognized_word=payload.recognized_word,

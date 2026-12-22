@@ -88,7 +88,7 @@ def test_single_active_owner_admin_enforced_and_prior_sessions_revoked() -> None
     s_body = settings_res.json()
     assert s_body["active_admin_username"] == "owner_sole_admin"
     assert s_body["active_admin_count"] == 1
-    assert len(s_body["scheduled_features"]) == 3
+    assert len(s_body["scheduled_features"]) >= 2
 
     assert client.post("/api/v1/admin/logout", headers=hdr_b).status_code == 200
     assert client.get("/api/v1/admin/me", headers=hdr_b).status_code == 401

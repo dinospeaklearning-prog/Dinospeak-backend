@@ -61,27 +61,6 @@ FORMULA_LINE_RE = re.compile(
 LOCAL_FALLBACK_PROVIDER = "local-extractive-fallback"
 
 
-class GeminiQuotaPausedError(RuntimeError):
-    """Raised when Gemini Free-Tier quota interrupts a multi-chunk generation job."""
-
-    def __init__(
-        self,
-        message: str,
-        *,
-        completed_chunks: int,
-        total_chunks: int,
-        processed_pages: int,
-        total_pages: int,
-        chunk_cache: dict[str, Any],
-    ) -> None:
-        super().__init__(message)
-        self.completed_chunks = completed_chunks
-        self.total_chunks = total_chunks
-        self.processed_pages = processed_pages
-        self.total_pages = total_pages
-        self.chunk_cache = chunk_cache
-
-
 class _OfflineSumyTokenizer:
     """Zero-network English & Tamil tokenizer for Sumy LexRank summarization."""
 
@@ -361,14 +340,14 @@ def _coerce_source_pages_list(raw: Any, fallback_pages: list[int] | None = None)
     return dedup if dedup else (fallback_pages or [1])
 
 
-def _sanitize_gemini_note_dict(
+def _sanitize_note_dict(
     raw: Any,
     *,
     language: StudyLanguage,
     default_pages: list[int] | None = None,
     idx_hint: int = 0,
 ) -> dict[str, Any] | None:
-    """Normalize LLM JSON variations cleanly before Pydantic validation so chunks never crash."""
+    """Normalize structured note dictionary variations cleanly before Pydantic validation."""
     if not isinstance(raw, dict):
         return None
 
