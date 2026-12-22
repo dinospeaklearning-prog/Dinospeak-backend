@@ -833,6 +833,7 @@ def _evaluate_pronunciation_word_locally(
 
 _VOSK_LOCK = __import__("threading").Lock()
 _VOSK_MODEL: Any = None
+_VOSK_LAST_ERROR: str = ""
 _SILENT_PCM = b"__SILENT__"
 _VOSK_MODEL_NAME = "vosk-model-small-en-us-0.15"
 _VOSK_MODEL_URLS = (
@@ -857,7 +858,7 @@ def _resolve_vosk_cache_dirs() -> list[Path]:
 
 
 def _ensure_vosk_model() -> Any:
-    global _VOSK_MODEL
+    global _VOSK_MODEL, _VOSK_LAST_ERROR
     if _VOSK_MODEL is not None:
         return _VOSK_MODEL
 
@@ -876,15 +877,18 @@ def _ensure_vosk_model() -> Any:
 
             SetLogLevel(-1)
         except Exception as exc:
-            logger.warning("Vosk package unavailable (%s)", exc.__class__.__name__)
+            _VOSK_LAST_ERROR = f"import:{exc.__class__.__name__}:{exc}"
+            logger.warning("Vosk package unavailable (%s)", _VOSK_LAST_ERROR)
             return None
 
         for candidate in _resolve_vosk_cache_dirs():
             if (candidate / "am" / "final.mdl").is_file():
                 try:
                     _VOSK_MODEL = Model(str(candidate))
+                    _VOSK_LAST_ERROR = ""
                     return _VOSK_MODEL
                 except Exception as exc:
+                    _VOSK_LAST_ERROR = f"cache_load:{exc.__class__.__name__}:{exc}"
                     logger.warning("Failed loading cached Vosk model (%s): %s", candidate, exc)
 
         base_dir = Path(tempfile.gettempdir()) / "dinospeak_vosk"
@@ -893,6 +897,7 @@ def _ensure_vosk_model() -> Any:
         zip_path = base_dir / f"{_VOSK_MODEL_NAME}.zip"
         stage_dir = base_dir / "_extract"
 
+        errs: list[str] = []
         for url in _VOSK_MODEL_URLS:
             try:
                 req = urllib.request.Request(url, headers={"User-Agent": "DinoSpeak/1.0"})
@@ -917,10 +922,14 @@ def _ensure_vosk_model() -> Any:
                     extracted_root.replace(target_dir)
                     shutil.rmtree(stage_dir, ignore_errors=True)
                     _VOSK_MODEL = Model(str(target_dir))
+                    _VOSK_LAST_ERROR = ""
                     logger.info("Initialized Vosk fallback model at %s", target_dir)
                     return _VOSK_MODEL
+                errs.append(f"missing_mdl:{url}")
             except Exception as exc:
+                errs.append(f"{exc.__class__.__name__}:{exc}")
                 logger.warning("Vosk model fetch from %s failed (%s: %s)", url, exc.__class__.__name__, exc)
+        _VOSK_LAST_ERROR = " | ".join(errs)[:240]
         return None
 
 
@@ -928,7 +937,7 @@ def warmup_student_stt_engine(settings: Settings) -> dict[str, Any]:
     if settings.GEMINI_API_KEY:
         return {"ready": True, "engine": f"gemini:{settings.GEMINI_MODEL}"}
     model = _ensure_vosk_model()
-    return {"ready": model is not None, "engine": "vosk-en-us"}
+    return {"ready": model is not None, "engine": "vosk-en-us", "detail": _VOSK_LAST_ERROR}
 
 
 def _decode_pcm16_16khz_mono(audio_bytes: bytes, clean_mime: str) -> bytes | None:
