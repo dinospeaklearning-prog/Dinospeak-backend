@@ -23,24 +23,41 @@ VOICE_EN_PRIMARY = "en-IN-NeerjaNeural"
 VOICE_EN_FALLBACK = "en-US-AnaNeural"
 VOICE_TA_PRIMARY = "ta-IN-PallaviNeural"
 
+_ABBREV_EXPANSIONS: tuple[tuple[str, str], ...] = (
+    ("a.m.", "A M"),
+    ("p.m.", "P M"),
+    ("e.g.", "for example"),
+    ("i.e.", "that is"),
+)
+
 
 def _has_tamil_script(text: str) -> bool:
     return any(0x0B80 <= ord(ch) <= 0x0BFF for ch in text)
 
 
+def _shape_teacher_text(text: str) -> str:
+    """Shape punctuation and abbreviations so educational TTS speaks slowly with natural pauses."""
+    shaped = " ".join(str(text or "").split()).strip()
+    for abbr, spoken in _ABBREV_EXPANSIONS:
+        shaped = shaped.replace(abbr, spoken).replace(abbr.upper(), spoken)
+    # Encourage clean breathing pauses after sentence boundaries without inserting robotic artifacts
+    shaped = shaped.replace("...", ", ").replace(" — ", ", ").replace(" - ", ", ")
+    return shaped
+
+
 def _normalize_rate(speed: str | float | None) -> str:
     if isinstance(speed, (int, float)):
         if speed <= 0.85:
-            return "-22%"
+            return "-28%"
         if speed >= 1.12:
-            return "+12%"
-        return "+0%"
+            return "+6%"
+        return "-10%"
     s = (speed or "normal").strip().lower()
     if s in {"slow", "0.75", "0.8"}:
-        return "-24%"
+        return "-28%"
     if s in {"fast", "1.15", "1.2"}:
-        return "+12%"
-    return "+0%"
+        return "+6%"
+    return "-10%"
 
 
 def _pick_voices(text: str, lang: str | None) -> list[str]:
@@ -101,12 +118,12 @@ async def synthesize_tts_mp3_async(
     speed: str | float | None = "normal",
 ) -> bytes:
     """Synthesize natural speech into MP3 bytes using free edge-tts + HTTPS fallback."""
-    cleaned = " ".join(str(text or "").split()).strip()
+    cleaned = _shape_teacher_text(text)
     if not cleaned:
         raise ValueError("Text is empty.")
     cleaned = cleaned[:1500]
     rate_str = _normalize_rate(speed)
-    is_slow = rate_str.startswith("-")
+    is_slow = rate_str == "-28%"
     voices = _pick_voices(cleaned, lang)
     resolved_tl = "ta" if ((lang or "").strip().lower().startswith("ta") or _has_tamil_script(cleaned)) else "en"
 

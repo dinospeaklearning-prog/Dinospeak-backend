@@ -12,6 +12,7 @@ from app.models.adventure import AdventureRound, StudentAdventureRoundRecord
 from app.models.module_rounds import ModuleRound, StudentModuleRoundRecord
 from app.models.rewards import DinoAccessory, StudentShopItem
 from app.schemas.module_rounds import (
+    AudioTranscribeResponse,
     ModuleAICoachRequest,
     ModuleAICoachResponse,
     ModuleRoundItemFeedback,
@@ -38,15 +39,48 @@ NON_ALNUM_RE = re.compile(r"[^a-z0-9\s]")
 
 
 def class_band_for_level(class_level: int) -> str:
-    if class_level <= 4:
-        return "1-4"
+    if class_level <= 3:
+        return "1-3"
+    if class_level <= 5:
+        return "4-5"
     if class_level <= 8:
-        return "5-8"
+        return "6-8"
     return "9-12"
 
 
 def ensure_module_rounds_seeded(db: Session) -> None:
     """Idempotently ensure all 100 predefined rounds (1-20 published, 21-100 unpublished) exist across all 9 modules."""
+    # Fast check: if class_scope=0 has >=900 rows and listening R1 already carries 4-band 5-question catalog, skip heavy scan
+    total_default_cnt = int(
+        db.execute(select(func.count(ModuleRound.id)).where(ModuleRound.class_scope == 0)).scalar_one()
+    )
+    if total_default_cnt >= 900:
+        sample_lst = db.execute(
+            select(ModuleRound).where(
+                ModuleRound.module_key == "listening",
+                ModuleRound.round_number == 1,
+                ModuleRound.class_scope == 0,
+            )
+        ).scalar_one_or_none()
+        sample_prn = db.execute(
+            select(ModuleRound).where(
+                ModuleRound.module_key == "pronunciation",
+                ModuleRound.round_number == 1,
+                ModuleRound.class_scope == 0,
+            )
+        ).scalar_one_or_none()
+        if (
+            sample_lst is not None
+            and isinstance(sample_lst.class_variants, dict)
+            and "1-3" in sample_lst.class_variants
+            and "4-5" in sample_lst.class_variants
+            and len((sample_lst.class_variants.get("1-3") or {}).get("items") or []) >= 5
+            and sample_prn is not None
+            and isinstance(sample_prn.class_variants, dict)
+            and "1-3" in sample_prn.class_variants
+        ):
+            return
+
     existing_rows = list(
         db.execute(
             select(ModuleRound).where(ModuleRound.class_scope == 0)
@@ -65,15 +99,40 @@ def ensure_module_rounds_seeded(db: Session) -> None:
         elif (
             row_data["module_key"] in {"ai_tutor", "speaking", "pronunciation"}
             and isinstance(existing_r.class_variants, dict)
-            and not any(
-                isinstance(v, dict) and isinstance(v.get("items"), list) and len(v["items"]) > 0
-                for v in existing_r.class_variants.values()
+            and (
+                not any(
+                    isinstance(v, dict) and isinstance(v.get("items"), list) and len(v["items"]) > 0
+                    for v in existing_r.class_variants.values()
+                )
+                or (
+                    row_data["module_key"] in {"speaking", "pronunciation"}
+                    and ("1-3" not in existing_r.class_variants or "4-5" not in existing_r.class_variants)
+                )
             )
         ):
-            # Upgrade legacy prompt-only ai_tutor/speaking/pronunciation rows cleanly without altering student progress or publish state
+            # Upgrade legacy prompt-only or 3-band speaking/pronunciation rows cleanly without altering student progress or publish state
             existing_r.title = row_data["title"]
             existing_r.description = row_data["description"]
             existing_r.explanation = row_data["explanation"]
+            existing_r.class_variants = row_data["class_variants"]
+            existing_r.xp_reward = row_data["xp_reward"]
+            existing_r.coins_reward = row_data["coins_reward"]
+            changed = True
+        elif (
+            row_data["module_key"] == "listening"
+            and isinstance(existing_r.class_variants, dict)
+            and (
+                "1-3" not in existing_r.class_variants
+                or "4-5" not in existing_r.class_variants
+                or len(((existing_r.class_variants.get("1-3") or {}).get("items") or [])) < 4
+            )
+        ):
+            # Upgrade listening rounds to class-adapted 4-band multi-question format without altering student progress or publish state
+            existing_r.title = row_data["title"]
+            existing_r.description = row_data["description"]
+            existing_r.explanation = row_data["explanation"]
+            if row_data.get("audio_text"):
+                existing_r.audio_text = row_data["audio_text"]
             existing_r.class_variants = row_data["class_variants"]
             existing_r.xp_reward = row_data["xp_reward"]
             existing_r.coins_reward = row_data["coins_reward"]
@@ -138,7 +197,14 @@ def _select_content_for_class(round_obj: ModuleRound, class_level: int) -> dict[
     band = class_band_for_level(class_level)
     if isinstance(variants.get(band), dict):
         return dict(variants[band])
-    for fallback_key in ("1-4", "5-8", "9-12"):
+    legacy_candidates = (
+        ("1-4", "1-3", "4-5", "5-8", "6-8", "9-12")
+        if class_level <= 4
+        else ("5-8", "4-5", "6-8", "1-4", "9-12")
+        if class_level <= 8
+        else ("9-12", "6-8", "5-8", "4-5", "1-4")
+    )
+    for fallback_key in legacy_candidates:
         if isinstance(variants.get(fallback_key), dict):
             return dict(variants[fallback_key])
     return variants
@@ -437,55 +503,67 @@ def _evaluate_speaking_locally(
     if corrected and corrected[-1] not in ".!?":
         corrected += "."
 
-    min_target_words = 4 if class_level <= 4 else 6 if class_level <= 8 else 8
-    kw_ratio = (len(matched_kws) / max(1, len(clean_kws))) if clean_kws else 0.5
-    len_score = min(45, int(round((word_count / max(1, min_target_words)) * 45)))
-    kw_score = int(round(kw_ratio * 25))
-    structure_score = 30 - min(20, len(grammar_fixes) * 8)
-    sim = SequenceMatcher(None, norm_str, _norm_words(example_sentence)).ratio() if example_sentence else 0.6
-    score_percent = max(25, min(100, int(round(len_score + kw_score + structure_score + sim * 8))))
+    min_target_words = 3 if class_level <= 3 else 4 if class_level <= 5 else 6 if class_level <= 8 else 8
+    unique_words = len(set(words))
+    # Accept diverse valid answers freely: score grammar, vocabulary variety, completeness & general question relevance
+    has_pronoun_or_subject = bool(
+        re.search(r"\b(i|we|you|he|she|they|it|my|our|the|this|that|students|friends|people)\b", norm_str)
+    )
+    has_verb_cue = bool(
+        re.search(
+            r"\b(am|is|are|was|were|wake|brush|wash|eat|drink|go|goes|went|play|read|write|learn|study|help|like|love|enjoy|visit|make|keep|save|feel|walk|wear|use|can|will|should)\b",
+            norm_str,
+        )
+        or any(w.endswith(("ed", "ing")) for w in words)
+    )
+    kw_ratio = (len(matched_kws) / max(1, min(3, len(clean_kws)))) if clean_kws else 0.7
+    len_score = min(40, int(round((word_count / max(1, min_target_words)) * 40)))
+    vocab_score = min(20, int(round((unique_words / max(1, word_count)) * 20))) if word_count >= 2 else 8
+    relevance_score = max(12 if (has_pronoun_or_subject and has_verb_cue and word_count >= 3) else 4, int(round(kw_ratio * 20)))
+    structure_score = 20 - min(16, len(grammar_fixes) * 8)
+    score_percent = max(25, min(100, int(round(len_score + vocab_score + relevance_score + structure_score))))
 
     feedback_points: list[str] = []
     if language == "ta":
         if len(grammar_fixes) == 0 and word_count >= min_target_words:
-            feedback_points.append("நல்ல வாக்கிய அமைப்பு! உங்கள் வாக்கியம் தெளிவாக உள்ளது.")
+            feedback_points.append("இலக்கணம் & வாக்கிய அமைப்பு: மிகவும் தெளிவான, இயல்பான ஆங்கில வாக்கியம்!")
         elif grammar_fixes:
-            feedback_points.append(f"இலக்கணத் திருத்தம்: {' '.join(grammar_fixes)}")
+            feedback_points.append(f"இலக்கணம்: {' '.join(grammar_fixes)}")
         else:
-            feedback_points.append("தொடக்கம் நன்று! மேலும் சில விவரங்களைச் சேர்த்துச் சொல்லுங்கள்.")
+            feedback_points.append("வாக்கிய அமைப்பு நன்று! இன்னும் சிறிது விவரம் சேர்க்கலாம்.")
         if matched_kws:
-            feedback_points.append(f"பயனுள்ள தலைப்புச் சொற்கள்: {', '.join(matched_kws[:4])}.")
+            feedback_points.append(f"பொருத்தம் & சொற்கள்: தலைப்புக்கு ஏற்ற சொற்கள் ({', '.join(matched_kws[:4])}).")
+        elif has_verb_cue:
+            feedback_points.append(f"பொருத்தம்: முழுமையான கருத்துடன் {unique_words} தனிச் சொற்கள் பயன்படுத்தியுள்ளீர்கள்.")
         else:
-            feedback_points.append("தலைப்புக்கு ஏற்ற முக்கியச் சொற்களைப் பயன்படுத்த முயற்சிக்கவும்.")
+            feedback_points.append("தலைப்புக்கு ஏற்ற செயல் (Verb) மற்றும் முக்கியச் சொற்களைச் சேர்க்கவும்.")
         if word_count < min_target_words:
-            feedback_points.append(f"குறைந்தது {min_target_words} சொற்கள் கொண்ட முழு வாக்கியமாகப் பேசவும்.")
-        else:
-            feedback_points.append("நிறைவான பதில்! இதே போல் தெளிவாகத் தொடருங்கள்.")
+            feedback_points.append(f"குறைந்தது {min_target_words} சொற்களில் முழு வாக்கியமாகப் பேச முயற்சிக்கவும்.")
     else:
         if not grammar_fixes:
-            feedback_points.append("Good sentence structure!")
+            feedback_points.append("Grammar & Structure: Clean, natural English sentence formation!")
         else:
-            feedback_points.extend(grammar_fixes[:2])
+            feedback_points.extend([f"Grammar: {g}" for g in grammar_fixes[:2]])
 
         if matched_kws:
-            feedback_points.append(f"Clear and relevant answer using: {', '.join(matched_kws[:3])}.")
-        elif word_count >= 3:
-            feedback_points.append("Clear start! Try connecting directly to the round topic.")
+            feedback_points.append(f"Relevance & Vocabulary: Strong topic words ({', '.join(matched_kws[:4])}).")
+        elif has_pronoun_or_subject and has_verb_cue and word_count >= 3:
+            feedback_points.append(f"Relevance & Vocabulary: Good varied answer using {unique_words} clear English words.")
+        else:
+            feedback_points.append("Relevance: Try expressing a complete subject + action answer to the question.")
 
         if word_count < min_target_words:
             feedback_points.append(
-                f"Try adding a few more details ({word_count} words spoken; aim for {min_target_words}+ words)."
+                f"Sentence Length: You spoke {word_count} word(s); add a little more detail ({min_target_words}+ words)."
             )
-        elif len(feedback_points) < 3:
-            feedback_points.append("Well-paced complete English expression!")
 
     grammar_tip = (
         grammar_fixes[0]
         if grammar_fixes
         else (
-            "Great grammar! Keep practicing full sentences aloud."
+            "Great grammar, vocabulary, and complete sentence formation! Feel free to share even more detail."
             if language == "en"
-            else "சிறப்பான இலக்கணம்! முழு வாக்கியங்களை உரக்கப் பயிற்சி செய்யுங்கள்."
+            else "சிறப்பான இலக்கணம் மற்றும் சொல்லாட்சி! இதே போல் தெளிவாகப் பேசுங்கள்."
         )
     )
 
@@ -593,33 +671,33 @@ def _evaluate_pronunciation_word_locally(
     base_tip = pronunciation_tip or f"Break '{target_clean}' into clear syllables: {syl_guide}."
 
     limitation_note = (
-        "உலாவி பேச்சு அறிதல் சொல்லின் துல்லியத்தை மட்டுமே சரிபார்க்கும்; Replay Recording மூலம் உங்கள் உச்சரிப்பைக் கேட்டு மேம்படுத்துங்கள்."
+        "உலாவி பேச்சு அறிதல் சொல்லை அடையாளம் காண மட்டுமே உதவும்; Replay My Voice கேட்டு உங்கள் உச்சரிப்பைச் சரிபார்க்கவும்."
         if language == "ta"
-        else "Speech assessment checks recognized word match; use Listen & Replay Recording to self-check accent, stress, and clarity."
+        else "Speech recognition checks word clarity only (it cannot certify accent); tap Listen & Replay My Voice to compare!"
     )
 
     if not rec_norm and has_audio_recording:
         return PronunciationWordEvaluateResponse(
-            matched=True,
-            recognized_word="(audio recorded)",
+            matched=False,
+            recognized_word="",
             target_word=target_clean,
             match_status="audio_only",
             headline=(
-                "ஒலிப் பதிவு சேமிக்கப்பட்டது!"
+                "தெளிவான சொல் கேட்கப்படவில்லை — மீண்டும் முயற்சிக்கவும்!"
                 if language == "ta"
-                else "Audio recording saved!"
+                else f"No clear word recognized for '{target_clean}' — Try Again!"
             ),
             feedback_points=(
                 [
-                    "உங்கள் குரல் வெற்றிகரமாகப் பதிவு செய்யப்பட்டது.",
-                    "தானியங்கி பேச்சு-உரை அறிதல் இந்த உலாவியில் இல்லாததால் Replay Recording அழுத்தி கேட்டுச் சரிபார்க்கவும்.",
-                    f"சரியான ஒலியமைப்பு: {syl_guide} ({phon_guide}).",
+                    "குரல் பதிவானது, ஆனால் தெளிவான ஆங்கிலச் சொல் அடையாளம் காணப்படவில்லை.",
+                    "Replay My Voice மூலம் உங்கள் குரலைக் கேட்டு, மீண்டும் தெளிவாகச் சொல்லுங்கள்.",
+                    f"அசை வழிகாட்டி: {syl_guide} ({phon_guide}).",
                 ]
                 if language == "ta"
                 else [
-                    "Your voice recording was captured cleanly.",
-                    "Automatic speech-to-text is unavailable in this browser — tap Replay Recording and compare with Listen.",
-                    f"Say cleanly in beats: {syl_guide} ({phon_guide}).",
+                    "Audio was captured, but no clear target word could be recognized.",
+                    "Never worries — tap Replay My Voice, listen slowly, and try saying the word clearly again!",
+                    f"Break into gentle beats: {syl_guide} ({phon_guide}).",
                 ]
             ),
             pronunciation_guidance=base_tip,
@@ -667,21 +745,21 @@ def _evaluate_pronunciation_word_locally(
             target_word=target_clean,
             match_status="exact",
             headline=(
-                f"சரியான சொல் அடையாளம் காணப்பட்டது: '{target_clean}'!"
+                f"சொல் சரியாக அடையாளம் காணப்பட்டது: '{target_clean}'"
                 if language == "ta"
-                else f"Correct word recognized: '{target_clean}'!"
+                else f"Word matched: '{target_clean}'!"
             ),
             feedback_points=(
                 [
-                    f"'{rec_raw}' சரியாக அடையாளம் காணப்பட்டது.",
+                    f"நீங்கள் கூறியது: '{rec_raw}' — '{target_clean}' உடன் பொருந்துகிறது.",
                     f"அசை வழிகாட்டி: {syl_guide} ({phon_guide}).",
-                    "தெளிவான உச்சரிப்பு! அடுத்த சொல்லுக்குச் செல்லத் தயார்.",
+                    "Listen & Replay My Voice மூலம் ஒலித் தெளிவையும் அழுத்தத்தையும் சரிபாருங்கள்.",
                 ]
                 if language == "ta"
                 else [
-                    f"Recognized word '{rec_raw}' matches '{target_clean}' cleanly!",
-                    f"Syllable rhythm check: {syl_guide} ({phon_guide}).",
-                    "Keep practicing aloud to strengthen natural rhythm and confidence!",
+                    f"Recognized '{rec_raw}', matching target '{target_clean}'.",
+                    f"Syllable beats: {syl_guide} ({phon_guide}).",
+                    "Compare Listen vs Replay My Voice to check vowel warmth and ending clarity!",
                 ]
             ),
             pronunciation_guidance=base_tip,
@@ -744,6 +822,100 @@ def _evaluate_pronunciation_word_locally(
         pronunciation_guidance=base_tip,
         limitation_note=limitation_note,
         engine_source="dinospeak-pronunciation-v1",
+    )
+
+
+def transcribe_student_audio_bytes(
+    *,
+    audio_bytes: bytes,
+    mime_type: str,
+    settings: Settings,
+) -> AudioTranscribeResponse:
+    """
+    Free speech recognition fallback using in-memory audio only (never stored to disk or DB).
+    Strictly returns verbatim spoken English words or empty transcript; never guesses or fakes expected answers.
+    """
+    if not audio_bytes or len(audio_bytes) < 900:
+        return AudioTranscribeResponse(
+            transcript="",
+            audible=False,
+            status="silent",
+            message="Recording looks too short or silent. Please speak clearly and try again.",
+            engine_source="dinospeak-stt-check",
+        )
+
+    if not settings.GEMINI_API_KEY:
+        return AudioTranscribeResponse(
+            transcript="",
+            audible=True,
+            status="unavailable",
+            message="Automatic fallback transcription is unavailable offline. Replay your voice or retry in a Chrome/Edge browser.",
+            engine_source="dinospeak-stt-offline",
+        )
+
+    import base64
+
+    clean_mime = (mime_type or "audio/webm").split(";")[0].strip().lower()
+    if clean_mime not in {"audio/webm", "audio/mp4", "audio/ogg", "audio/wav", "audio/mpeg", "audio/x-m4a", "video/webm"}:
+        clean_mime = "audio/webm"
+    if clean_mime == "video/webm":
+        clean_mime = "audio/webm"
+
+    b64_audio = base64.b64encode(audio_bytes).decode("ascii")
+    prompt = (
+        "Listen carefully to this short student voice clip. "
+        "Transcribe VERBATIM only the actual English words spoken by the student. "
+        "Do NOT correct grammar, do NOT complete cut-off words, and do NOT guess expected answers. "
+        "If the clip contains only silence, breathing, background noise, or unintelligible sound, set audible=false and transcript=''. "
+        'Return strict JSON: {"transcript": "<verbatim words or empty>", "audible": true/false}'
+    )
+    res = call_gemini_generate_content(
+        api_key=settings.GEMINI_API_KEY,
+        model=settings.GEMINI_MODEL,
+        max_rpm=settings.GEMINI_MAX_RPM,
+        payload={
+            "contents": [
+                {
+                    "parts": [
+                        {"inline_data": {"mime_type": clean_mime, "data": b64_audio}},
+                        {"text": prompt},
+                    ]
+                }
+            ],
+            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.0, "maxOutputTokens": 256},
+        },
+        timeout=18.0,
+    )
+    if res.ok and res.text:
+        try:
+            parsed = parse_gemini_json(res.text)
+            if isinstance(parsed, dict):
+                txt = " ".join(str(parsed.get("transcript") or "").strip().split())
+                audible = bool(parsed.get("audible", bool(txt)))
+                if not audible or not txt:
+                    return AudioTranscribeResponse(
+                        transcript="",
+                        audible=False,
+                        status="silent",
+                        message="No clear English speech was heard in the recording. Please try speaking closer to your microphone.",
+                        engine_source=f"gemini-stt:{res.model_used or settings.GEMINI_MODEL}",
+                    )
+                return AudioTranscribeResponse(
+                    transcript=txt[:1200],
+                    audible=True,
+                    status="ok",
+                    message="",
+                    engine_source=f"gemini-stt:{res.model_used or settings.GEMINI_MODEL}",
+                )
+        except Exception:
+            pass
+
+    return AudioTranscribeResponse(
+        transcript="",
+        audible=True,
+        status="unavailable",
+        message="Could not transcribe speech automatically right now. Listen to your recording or try again.",
+        engine_source="dinospeak-stt-unavailable",
     )
 
 
@@ -937,10 +1109,6 @@ def grade_and_submit_module_round(
                 if ev.match_status == "exact"
                 else 82
                 if ev.match_status == "close"
-                else 75
-                if ev.match_status == "audio_only"
-                else 25
-                if ev.match_status == "mismatch"
                 else 0
             )
             item_scores.append(item_score)

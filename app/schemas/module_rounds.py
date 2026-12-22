@@ -141,6 +141,14 @@ class PronunciationWordEvaluateResponse(BaseModel):
     engine_source: str
 
 
+class AudioTranscribeResponse(BaseModel):
+    transcript: str = ""
+    audible: bool = False
+    status: Literal["ok", "silent", "unavailable"] = "unavailable"
+    message: str = ""
+    engine_source: str = "dinospeak-stt-fallback"
+
+
 class ModuleAICoachRequest(BaseModel):
     round_number: int = Field(..., ge=1)
     question_index: int = Field(default=0, ge=0)

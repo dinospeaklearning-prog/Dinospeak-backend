@@ -1,6 +1,6 @@
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -9,6 +9,7 @@ from app.core.security import require_student
 from app.db.session import get_db
 from app.models.module_rounds import ModuleRound
 from app.schemas.module_rounds import (
+    AudioTranscribeResponse,
     ModuleAICoachRequest,
     ModuleAICoachResponse,
     ModuleRoundSubmitRequest,
@@ -28,6 +29,7 @@ from app.services.module_rounds_service import (
     grade_and_submit_module_round,
     list_student_rounds_for_module,
     run_module_ai_coach,
+    transcribe_student_audio_bytes,
 )
 
 router = APIRouter(prefix="/student/modules", tags=["student-modules"])
@@ -48,6 +50,26 @@ def _validate_module_key(module_key: str) -> str:
             detail=f"Unknown learning module '{module_key}'.",
         )
     return module_key
+
+
+@router.post("/transcribe-audio", response_model=AudioTranscribeResponse)
+async def transcribe_student_speech_audio(
+    file: UploadFile = File(...),
+    _: dict[str, Any] = Depends(require_student),
+    settings: Settings = Depends(get_settings),
+) -> AudioTranscribeResponse:
+    """Ephemeral in-memory student speech transcription fallback (audio never persisted to disk or DB)."""
+    raw = await file.read()
+    if len(raw) > 4 * 1024 * 1024:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="Audio recording exceeds 4 MB limit.",
+        )
+    return transcribe_student_audio_bytes(
+        audio_bytes=raw,
+        mime_type=file.content_type or "audio/webm",
+        settings=settings,
+    )
 
 
 @router.post("/speaking/evaluate-answer", response_model=SpeakingAnswerEvaluateResponse)

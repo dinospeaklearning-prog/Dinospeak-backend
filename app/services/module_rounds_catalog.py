@@ -939,16 +939,61 @@ def _pw(
     meaning_ta: str,
     example: str,
     tip: str,
+    picture_emoji: str = "✨",
 ) -> dict[str, Any]:
+    clean_syl = syllables.replace("-", " · ") if "-" in syllables and " · " not in syllables else syllables
     return {
         "word": word,
         "phonetic": phonetic,
-        "syllables": syllables,
+        "syllables": clean_syl,
+        "picture_emoji": picture_emoji,
         "meaning_en": meaning_en,
         "meaning_ta": meaning_ta,
         "example_sentence": example,
         "pronunciation_tip": tip,
     }
+
+
+_P_EMOJI_MAP: dict[str, str] = {
+    "happy": "😊", "friend": "🤝", "morning": "🌅", "water": "💧", "smile": "😁",
+    "thankful": "🙏", "breakfast": "🍽️", "exercise": "🏃", "clean": "🧹", "evening": "🌆",
+    "polite": "💐", "listen": "👂", "library": "📚", "notebook": "📓", "science": "🔬",
+    "question": "❓", "knowledge": "🧠", "homework": "✏️", "environment": "🌿", "nature": "🌳",
+    "recycle": "♻️", "forest": "🌲", "oxygen": "🌬️", "preserve": "🛡️", "teacher": "👩‍🏫",
+    "engineer": "⚙️", "scientist": "🧪", "doctor": "🩺", "architect": "🏛️", "farmer": "🌾",
+    "observe": "👀", "compare": "⚖️", "explain": "💬", "write": "✍️", "measure": "📏",
+    "review": "🔍", "monsoon": "🌧️", "breeze": "🍃", "weather": "⛅", "temperature": "🌡️",
+    "rainbow": "🌈", "lightning": "⚡", "knight": "🛡️", "honest": "💎", "wednesday": "📅",
+    "castle": "🏰", "thumb": "👍", "island": "🏝️", "village": "🏡", "window": "🪟",
+    "vegetable": "🥕", "wonderful": "🌟", "voice": "🎤", "whisper": "🤫", "nutrition": "🥗",
+    "vitamin": "🍊", "hygiene": "🧼", "appetite": "🍎", "spinach": "🥬", "energy": "🔋",
+    "gravity": "🌍", "velocity": "🚀", "inertia": "🛑", "molecule": "⚛️", "photosynthesis": "☀️",
+    "experiment": "⚗️", "appreciate": "🌟", "excuse": "🙋", "courteous": "🤝", "patience": "🕰️",
+    "sincere": "💚", "welcome": "🎉", "compass": "🧭", "journey": "🧳", "station": "🚉",
+    "mountain": "⛰️", "horizon": "🌅", "direction": "🗺️", "february": "📆", "schedule": "📋",
+    "thousand": "🔢", "minute": "⏱️", "century": "🏛️", "punctual": "⏰", "dolphin": "🐬",
+    "elephant": "🐘", "squirrel": "🐿️", "habitat": "🪺", "giraffe": "🦒", "penguin": "🐧",
+    "pronunciation": "🗣️", "vocabulary": "📖", "communication": "📡", "confidence": "💪",
+    "responsibility": "🏅", "determination": "🔥", "hypothesis": "🔎", "equation": "➗",
+    "momentum": "💨", "conclusion": "✅", "diagram": "📐", "accuracy": "🎯", "harmony": "🎶",
+    "diversity": "🌍", "sustainable": "♻️", "heritage": "🏺", "gratitude": "💐", "volunteer": "🤲",
+    "audience": "👥", "articulate": "🎙️", "enthusiasm": "✨", "perspective": "🔭", "summarize": "📝",
+    "inspiration": "💡", "achievement": "🏆", "perseverance": "⛰️", "excellence": "🌟",
+    "fluency": "🌊", "celebration": "🥳", "graduation": "🎓",
+}
+
+
+_CLASS_13_WORDS_BY_ROUND: list[list[tuple[str, str, str, str, str, str, str, str]]] = [
+    [("Happy", "/ˈhæpi/", "HAP · py", "Feeling joyful or glad", "மகிழ்ச்சியான", "I feel happy today.", "Say 'HAP' bright and '-py' light.", "😊"), ("Sun", "/sʌn/", "sun", "Bright warm star in the sky", "சூரியன்", "The yellow sun shines.", "Keep 'u' short like 'cup'.", "☀️"), ("Apple", "/ˈæpəl/", "AP · pəl", "Sweet crunchy red fruit", "ஆப்பிள்", "I eat a fresh apple.", "Open nicely on 'AP-'.", "🍎"), ("Water", "/ˈwɔːtər/", "WA · ter", "Clean drink for life", "தண்ணீர்", "Drink clean water daily.", "Round lips cleanly on 'W'.", "💧"), ("Smile", "/smaɪl/", "smile", "Happy curve on your face", "புன்னகை", "Give a warm smile.", "Start gently with 'sm-'.", "😁")],
+    [("Milk", "/mɪlk/", "milk", "White healthy drink", "பால்", "I drink warm milk.", "Finish softly with '-lk'.", "🥛"), ("Bread", "/bred/", "bred", "Soft baked breakfast food", "ரொட்டி", "Toast and bread taste nice.", "Blend 'br-' clearly.", "🍞"), ("Clean", "/kliːn/", "kleen", "Neat without dirt", "சுத்தமான", "Keep hands clean.", "Hold long 'ee' smoothly.", "🧹"), ("Sleep", "/sliːp/", "sleep", "Peaceful night rest", "தூக்கம்", "Sleep early at night.", "Close softly on 'p'.", "😴"), ("Brush", "/brʌʃ/", "brush", "Clean your teeth neatly", "துலக்கு", "I brush my teeth.", "Finish with soft 'sh'.", "🪥")],
+    [("Book", "/bʊk/", "buk", "Pages full of stories", "புத்தகம்", "Open your story book.", "Short 'oo' sound cleanly.", "📖"), ("Pencil", "/ˈpensəl/", "PEN · səl", "Tool used to draw or write", "பென்சில்", "Draw with a blue pencil.", "Stress 'PEN-' gently.", "✏️"), ("Class", "/klɑːs/", "klas", "Room where friends learn", "வகுப்பு", "Our class is bright.", "Start clearly on 'kl-'.", "🏫"), ("Desk", "/desk/", "desk", "Table where students sit", "மேசை", "My bag is on the desk.", "Tap crisp '-sk' at end.", "🪑"), ("Bell", "/bel/", "bel", "Shiny ring calling students", "மணி", "The morning bell rings.", "Hold soft 'l' at the end.", "🔔")],
+    [("Tree", "/triː/", "tree", "Tall green plant with branches", "மரம்", "Birds sit in the green tree.", "Stretch long 'ee' cleanly.", "🌳"), ("Leaf", "/liːf/", "leef", "Green part growing on twigs", "இலை", "One green leaf fell gently.", "Touch lip lightly on 'f'.", "🍃"), ("Rain", "/reɪn/", "rain", "Water drops falling from clouds", "மழை", "Cool rain waters flowers.", "Glide 'r' into 'ay-n'.", "🌧️"), ("Flower", "/ˈflaʊər/", "FLOU · ər", "Bright colourful garden bloom", "மலர்", "A yellow flower smells sweet.", "Smooth two gentle beats.", "🌻"), ("Seed", "/siːd/", "seed", "Tiny starter of a new plant", "விதை", "Plant a bean seed today.", "Hold long 'ee' gently.", "🌱")],
+    [("Teacher", "/ˈtiːtʃər/", "TEE · chər", "Kind helper who teaches us", "ஆசிரியர்", "Our teacher reads stories.", "Clear 'ch' in the middle.", "👩‍🏫"), ("Doctor", "/ˈdɒktər/", "DOK · tər", "Helper who keeps us well", "மருத்துவர்", "The kind doctor helped me.", "Short 'o' in 'DOK-'.", "🩺"), ("Farmer", "/ˈfɑːrmər/", "FAR · mər", "Helper who grows fresh food", "விவசாயி", "Farmers grow rice and fruit.", "Gentle 'f' at the start.", "🌾"), ("Helper", "/ˈhelpər/", "HEL · pər", "Someone kind who gives aid", "உதவியாளர்", "Be a helpful classmate.", "Say 'h' softly with breath.", "🤝"), ("Driver", "/ˈdraɪvər/", "DRY · vər", "Person driving the school bus", "ஓட்டுநர்", "Our bus driver waves hello.", "Vibrate lip on 'v'.", "🚌")],
+]
+
+_CLASS_912_BONUS: list[list[tuple[str, str, str, str, str, str, str, str]]] = [
+    [("Articulate", "/ɑːrˈtɪkjʊlət/", "ar · TIK · yoo · lət", "Expressing ideas clearly and fluently", "தெளிவாகப் பேசும்", "Articulate speakers engage listeners effortlessly.", "Stress '-TIK-' crisply.", "🎙️"), ("Confidence", "/ˈkɒnfɪdəns/", "KON · fi · dəns", "Calm trust in your abilities", "தன்னம்பிக்கை", "Preparation creates calm confidence.", "Stress first syllable 'KON-'.", "💪"), ("Gratitude", "/ˈɡrætɪtjuːd/", "GRAT · i · tyood", "Sincere appreciation and thanks", "நன்றி உணர்வு", "Express gratitude thoughtfully.", "Smooth glide on '-tyood'.", "🙏"), ("Dialogue", "/ˈdaɪəlɒɡ/", "DY · ə · log", "Constructive exchange of viewpoints", "உரையாடல்", "Open dialogue resolves doubts cleanly.", "Keep final 'gue' as hard 'g'.", "💬"), ("Clarity", "/ˈklærəti/", "KLAR · ə · tee", "Quality of being easy to follow", "தெளிவு", "Speak with pace and clarity.", "Short clear 'a' in 'KLAR-'.", "✨")],
+]
 
 
 def _pronunciation_rounds() -> list[dict[str, Any]]:
@@ -1119,10 +1164,20 @@ def _pronunciation_rounds() -> list[dict[str, Any]]:
 
     out: list[dict[str, Any]] = []
     for idx, (title, desc, word_tuples) in enumerate(round_specs, start=1):
-        v14_items = [_pw(*wt) for wt in word_tuples[:5]]
-        v58_items = [_pw(*wt) for wt in word_tuples]
-        v912_items = [_pw(*wt) for wt in word_tuples]
-        first_w = v58_items[0]
+        enriched = [
+            _pw(*wt, picture_emoji=_P_EMOJI_MAP.get(wt[0].lower(), "🗣️"))
+            for wt in word_tuples
+        ]
+        # Class 1-3 gets simpler everyday words with pictures on early rounds, else 4 accessible words
+        c13_custom = _CLASS_13_WORDS_BY_ROUND[idx - 1] if idx - 1 < len(_CLASS_13_WORDS_BY_ROUND) else None
+        v13_items = [_pw(*wt) for wt in c13_custom] if c13_custom else enriched[:4]
+        v45_items = enriched[:5]
+        v68_items = list(enriched)
+        c912_custom = _CLASS_912_BONUS[idx - 1] if idx - 1 < len(_CLASS_912_BONUS) else None
+        v912_items = [_pw(*wt) for wt in c912_custom] if c912_custom else list(enriched)
+
+        first_13 = v13_items[0]
+        first_w = v68_items[0]
         out.append({
             "module_key": "pronunciation",
             "round_number": idx,
@@ -1134,19 +1189,24 @@ def _pronunciation_rounds() -> list[dict[str, Any]]:
             "audio_text": first_w["word"],
             "explanation": f"{first_w['word']} ({first_w['phonetic']}) — {first_w['pronunciation_tip']}",
             "class_variants": {
-                "1-4": {
-                    "target_text": first_w["word"],
-                    "phonetic_tip": first_w["pronunciation_tip"],
-                    "items": v14_items,
+                "1-3": {
+                    "target_text": first_13["word"],
+                    "phonetic_tip": first_13["pronunciation_tip"],
+                    "items": v13_items,
                 },
-                "5-8": {
+                "4-5": {
+                    "target_text": v45_items[0]["word"],
+                    "phonetic_tip": v45_items[0]["pronunciation_tip"],
+                    "items": v45_items,
+                },
+                "6-8": {
                     "target_text": first_w["word"],
                     "phonetic_tip": first_w["pronunciation_tip"],
-                    "items": v58_items,
+                    "items": v68_items,
                 },
                 "9-12": {
-                    "target_text": first_w["word"],
-                    "phonetic_tip": first_w["pronunciation_tip"],
+                    "target_text": v912_items[0]["word"],
+                    "phonetic_tip": v912_items[0]["pronunciation_tip"],
                     "items": v912_items,
                 },
             },
@@ -1155,47 +1215,9 @@ def _pronunciation_rounds() -> list[dict[str, Any]]:
 
 
 def _listening_rounds() -> list[dict[str, Any]]:
-    stories = [
-        ("Dino's Mango Picnic", "Dino carried four ripe yellow mangoes and a blue water bottle to Mango Hill.", "How many mangoes did Dino bring?", ["Two", "Three", "Four", "Five"], 2, "The audio mentions four ripe yellow mangoes."),
-        ("Morning Bell at School", "At eight thirty, the brass bell rang and students lined up neatly beside the banyan tree.", "Where did students line up?", ["Beside the banyan tree", "Inside the bus", "Near the lake", "Behind the gate"], 0, "They lined up beside the banyan tree."),
-        ("Riya's Red Umbrella", "Riya forgot her red umbrella at Grandma's porch because the afternoon sky turned sunny.", "Why did Riya leave her umbrella?", ["It broke", "The sky turned sunny", "She lost it on the bus", "Grandma needed it"], 1, "Sunny weather made her forget it on the porch."),
-        ("Train to Madurai", "Platform three announced the express train departing promptly at six fifteen in the evening.", "Which platform did the train use?", ["Platform 1", "Platform 2", "Platform 3", "Platform 5"], 2, "The announcement specified platform three."),
-        ("Garden Butterfly", "An orange monarch butterfly rested quietly on a sunflower petal for three full minutes.", "What flower did the butterfly rest on?", ["Rose", "Sunflower", "Lotus", "Jasmine"], 1, "It rested on a sunflower petal."),
-        ("Science Exhibition Model", "Arjun built a working wind turbine out of cardboard blades and a tiny copper dynamo.", "What powered Arjun's model electricity?", ["Solar cells", "Cardboard wind turbine", "Batteries only", "Steam"], 1, "He built a wind turbine with a dynamo."),
-        ("Helping a Lost Puppy", "Kavya gave a lost brown puppy warm milk before calling the phone number on its collar tag.", "How did Kavya contact the owner?", ["By knocking randomly", "Calling the number on its collar", "Writing a letter", "Wait at the park"], 1, "The phone number was written on its collar tag."),
-        ("Library Rule Reminder", "Please place borrowed magazines back on the green rack and keep voices soft for readers.", "Where should magazines be returned?", ["On the desk", "On the green rack", "Outside", "In lockers"], 1, "Returned magazines go on the green rack."),
-        ("Baking Banana Bread", "First mash three soft bananas, then mix them gently with whole wheat flour and cinnamon.", "Which spice was added to the batter?", ["Pepper", "Turmeric", "Cinnamon", "Cardamom"], 2, "Cinnamon was mixed with flour."),
-        ("Mountain Weather Report", "Expect brisk morning winds near Ooty hills today, clearing into warm sunshine by midday.", "When will sunshine appear?", ["At midnight", "By midday", "Next week", "Never"], 1, "Forecast calls for warm sunshine by midday."),
-        ("Cricket Match Highlight", "With four runs needed off the last delivery, Sana lofted the ball cleanly over mid-off.", "How many runs were needed off the final ball?", ["Two", "Four", "Six", "One"], 1, "The team needed four runs."),
-        ("Recycling Drive Update", "Class eight collected ninety kilograms of old newspapers to fund saplings for the school garden.", "What will newspaper funds buy?", ["Sports shoes", "Garden saplings", "Paint buckets", "Curtains"], 1, "Proceeds buy saplings for the school garden."),
-        ("Space Museum Guide", "Look closely at the silver suit on your left; astronauts wore layered insulation against extreme cold.", "Why did the space suit use layered insulation?", ["For fashion", "Protection against extreme temperatures", "To swim", "To glow"], 1, "Layers protect astronauts from harsh space temperatures."),
-        ("Bicycle Maintenance Tip", "Check tyre pressure every Monday and oil the chain lightly after riding in the rain.", "When should riders oil the chain?", ["After riding in rain", "Only in winter", "Every hour", "Before painting"], 0, "Moisture washes oil off, so oiling after rain prevents rust."),
-        ("Classical Music Morning", "Before dawn, smooth flute notes drifted from the courtyard, blending softly with birdsong.", "Which instrument played before dawn?", ["Drum", "Flute", "Violin", "Trumpet"], 1, "Flute notes drifted from the courtyard."),
-        ("Physics Momentum Clue", "When a moving truck and light bicycle share equal velocity, the heavier truck carries greater momentum.", "Why does the truck carry greater momentum at equal speed?", ["Larger mass", "Bigger tyres", "Brighter lights", "Longer horn"], 0, "Momentum equals mass × velocity."),
-        ("Healthy Sleep Science", "Eight hours of uninterrupted sleep helps the brain organize newly learned words into long-term memory.", "What does 8 hours of sleep help the brain do?", ["Forget faster", "Organize memories", "Stop growing", "Feel tired"], 1, "Sleep consolidates new vocabulary and concepts."),
-        ("Coastal Mangroves", "Thick mangrove roots along coastlines absorb storm waves and shelter baby crabs and fish.", "How do mangroves protect coastlines?", ["By drying oceans", "By absorbing storm waves", "By freezing water", "By sinking sand"], 1, "Tangled roots buffer storm wave energy."),
-        ("Debate Club Advice", "Strong debaters summarize their opponent's point respectfully before presenting counter-evidence.", "What should a debater do before counter-evidence?", ["Interrupt loudly", "Summarize respectfully", "Walk away", "Read fast"], 1, "Respectful acknowledgment strengthens an argument."),
-        ("DinoSpeak Explorer Oath", "Listen curiously, speak kindly, question bravely, and keep learning one step at a time!", "Which attitude does the explorer oath encourage?", ["Curious listening & kind speech", "Rushing without listening", "Ignoring feedback", "Skipping rounds"], 0, "It champions curiosity, kindness, and steady growth."),
-    ]
-    out: list[dict[str, Any]] = []
-    for idx, (title, story, q, opts, ans_idx, exp) in enumerate(stories, start=1):
-        out.append({
-            "module_key": "listening",
-            "round_number": idx,
-            "title": f"Round {idx}: {title}",
-            "description": "Play Dino's voice clip carefully and answer what you heard.",
-            "difficulty": _difficulty_for_round(idx),
-            "xp_reward": 32 + idx * 3,
-            "coins_reward": 13 + (idx // 3) * 2,
-            "audio_text": story,
-            "explanation": exp,
-            "class_variants": {
-                "1-4": {"story": story, "items": [_mcq(q, opts, ans_idx, exp)]},
-                "5-8": {"story": story, "items": [_mcq(q, opts, ans_idx, exp)]},
-                "9-12": {"story": story, "items": [_mcq(q, opts, ans_idx, exp)]},
-            },
-        })
-    return out
+    from app.services.listening_catalog import build_listening_rounds_1_to_20
+
+    return build_listening_rounds_1_to_20()
 
 
 def _ai_tutor_rounds() -> list[dict[str, Any]]:
@@ -1355,20 +1377,30 @@ def _sp_ex(
     ex912: str,
     hint: str,
     keywords: list[str],
+    instr13: str = "Say 1–2 short, clear sentences in English.",
+    instr45: str = "Tell your answer in 1–2 everyday English sentences.",
 ) -> dict[str, dict[str, Any]]:
     return {
-        "1-4": {
+        "1-3": {
             "topic": topic,
             "prompt": p14,
-            "instruction": "Speak 1–2 short, clear sentences in English.",
+            "instruction": instr13,
             "example_sentence": ex14,
             "hint": hint,
             "keywords": keywords,
         },
-        "5-8": {
+        "4-5": {
+            "topic": topic,
+            "prompt": p14,
+            "instruction": instr45,
+            "example_sentence": ex14,
+            "hint": hint,
+            "keywords": keywords,
+        },
+        "6-8": {
             "topic": topic,
             "prompt": p58,
-            "instruction": "Speak 2 complete sentences with clear details.",
+            "instruction": "Speak 2 complete sentences with clear reasons or details.",
             "example_sentence": ex58,
             "hint": hint,
             "keywords": keywords,
@@ -1376,7 +1408,7 @@ def _sp_ex(
         "9-12": {
             "topic": topic,
             "prompt": p912,
-            "instruction": "Speak 2–3 well-structured sentences using clear reasons.",
+            "instruction": "Speak 2–3 well-structured sentences using clear reasoning.",
             "example_sentence": ex912,
             "hint": hint,
             "keywords": keywords,
@@ -1388,7 +1420,7 @@ def _speaking_rounds() -> list[dict[str, Any]]:
     # Rounds 1-20 cover real-life communication (starting with Daily Life, School Life, Hobbies, Travel, Environment)
     specs = [
         ("Daily Life", "Talk about your daily routine and everyday habits in English.", [
-            ("Morning Wake-up", "Talk about your daily routine in English.", "I wake up at six o'clock and brush my teeth.", "Describe your morning routine before going to school.", "I usually wake up at six o'clock, brush my teeth, and get ready neatly for school.", "Explain how a consistent morning routine helps start your school day smoothly.", "Waking up at six every morning lets me organize my bag calmly and arrive at school focused.", "Start with 'I wake up at...' and mention two actions.", ["wake", "morning", "school", "brush", "breakfast"]),
+            ("Morning Wake-up", "What do you do in the morning?", "I wake up early and brush my teeth.", "Describe your morning routine before going to school.", "I usually wake up at six o'clock, brush my teeth, and get ready neatly for school.", "Explain how a consistent morning routine helps start your school day smoothly.", "Waking up at six every morning lets me organize my bag calmly and arrive at school focused.", "Tell me two things you do after waking up.", ["wake", "morning", "school", "brush", "teeth", "early"]),
             ("Healthy Breakfast", "Tell what you like to eat for breakfast.", "I eat idli and drink warm milk in the morning.", "Describe your favourite healthy breakfast and why you like it.", "My favourite breakfast is dosa with chutney because it gives me fresh energy for class.", "Discuss why eating a nutritious breakfast matters for concentration.", "A balanced breakfast provides steady energy so students stay attentive throughout morning classes.", "Mention the food name and one reason you like it.", ["breakfast", "eat", "morning", "energy", "milk", "food"]),
             ("After School Time", "Say what you do after coming home from school.", "I wash my hands, eat a snack, and do homework.", "Explain how you spend your afternoon after reaching home.", "After school, I rest for twenty minutes, complete my homework, and play outside with friends.", "Describe how you balance study and rest after returning home.", "After returning from school, I finish urgent assignments first and keep evening time for outdoor exercise.", "Use words like 'after school', 'homework', or 'play'.", ["school", "home", "homework", "rest", "play"]),
             ("Helping at Home", "Say one way you help your family at home.", "I help my mother water the plants every evening.", "Describe two small ways you help your parents at home.", "At home, I arrange my study table neatly and help my parents carry groceries.", "Explain how sharing simple household duties builds responsibility.", "Helping with small chores like organizing books and setting the table teaches teamwork at home.", "Start with 'I help...' and describe one action.", ["help", "family", "home", "parents", "clean"]),
@@ -1531,20 +1563,29 @@ def _speaking_rounds() -> list[dict[str, Any]]:
 
     out: list[dict[str, Any]] = []
     for idx, (title, desc, exercises) in enumerate(specs, start=1):
-        v14_items: list[dict[str, Any]] = []
-        v58_items: list[dict[str, Any]] = []
+        v13_items: list[dict[str, Any]] = []
+        v45_items: list[dict[str, Any]] = []
+        v68_items: list[dict[str, Any]] = []
         v912_items: list[dict[str, Any]] = []
         for ex_idx, ex_tuple in enumerate(exercises, start=1):
             if len(ex_tuple) == 8:
                 topic_t, p14, ex14, p58, ex58, p912, ex912, kws = ex_tuple
-                auto_hint = f"Speak a clear English sentence about {topic_t.lower()} using words like: {', '.join(kws[:3])}."
+                auto_hint = f"Speak clearly about {topic_t.lower()} in English."
                 bands = _sp_ex(topic_t, p14, ex14, p58, ex58, p912, ex912, auto_hint, kws)
             else:
-                bands = _sp_ex(*ex_tuple)
-            for band_key, target_list in (("1-4", v14_items), ("5-8", v58_items), ("9-12", v912_items)):
+                topic_t, p14, ex14, p58, ex58, p912, ex912, hint_t, kws = ex_tuple
+                # When Round 1 item 1 passes a friendly 1-line instruction in hint_t, preserve it as instr13/instr45 cleanly
+                custom_instr = hint_t if (idx == 1 and ex_idx == 1) else "Say 1–2 short, clear sentences in English."
+                bands = _sp_ex(topic_t, p14, ex14, p58, ex58, p912, ex912, hint_t, kws, instr13=custom_instr, instr45=custom_instr)
+            for band_key, target_list in (
+                ("1-3", v13_items),
+                ("4-5", v45_items),
+                ("6-8", v68_items),
+                ("9-12", v912_items),
+            ):
                 target_list.append({"id": f"sp-r{idx}-{ex_idx}", **bands[band_key]})
 
-        sample_model = v58_items[0]["example_sentence"]
+        sample_model = v68_items[0]["example_sentence"]
         out.append({
             "module_key": "speaking",
             "round_number": idx,
@@ -1556,17 +1597,23 @@ def _speaking_rounds() -> list[dict[str, Any]]:
             "audio_text": sample_model,
             "explanation": f"Use complete English sentences cleanly. Model: {sample_model}",
             "class_variants": {
-                "1-4": {
-                    "prompt": v14_items[0]["prompt"],
-                    "sample_answer": v14_items[0]["example_sentence"],
-                    "keywords": v14_items[0]["keywords"],
-                    "items": v14_items,
+                "1-3": {
+                    "prompt": v13_items[0]["prompt"],
+                    "sample_answer": v13_items[0]["example_sentence"],
+                    "keywords": v13_items[0]["keywords"],
+                    "items": v13_items,
                 },
-                "5-8": {
-                    "prompt": v58_items[0]["prompt"],
-                    "sample_answer": v58_items[0]["example_sentence"],
-                    "keywords": v58_items[0]["keywords"],
-                    "items": v58_items,
+                "4-5": {
+                    "prompt": v45_items[0]["prompt"],
+                    "sample_answer": v45_items[0]["example_sentence"],
+                    "keywords": v45_items[0]["keywords"],
+                    "items": v45_items,
+                },
+                "6-8": {
+                    "prompt": v68_items[0]["prompt"],
+                    "sample_answer": v68_items[0]["example_sentence"],
+                    "keywords": v68_items[0]["keywords"],
+                    "items": v68_items,
                 },
                 "9-12": {
                     "prompt": v912_items[0]["prompt"],

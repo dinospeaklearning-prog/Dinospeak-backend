@@ -326,13 +326,19 @@ def build_extended_rounds_21_to_100() -> list[dict[str, Any]]:
             "audio_text": fact,
             "explanation": f"Use complete, polite sentences with clear key words like '{keyword}'.",
             "class_variants": {
-                "1-4": {
+                "1-3": {
                     "prompt": sp_14_items[0]["prompt"],
                     "sample_answer": sp_14_items[0]["example_sentence"],
                     "keywords": sp_14_items[0]["keywords"],
                     "items": sp_14_items,
                 },
-                "5-8": {
+                "4-5": {
+                    "prompt": sp_58_items[0]["prompt"],
+                    "sample_answer": sp_58_items[0]["example_sentence"],
+                    "keywords": sp_58_items[0]["keywords"],
+                    "items": sp_58_items,
+                },
+                "6-8": {
                     "prompt": sp_58_items[0]["prompt"],
                     "sample_answer": sp_58_items[0]["example_sentence"],
                     "keywords": sp_58_items[0]["keywords"],
@@ -352,7 +358,8 @@ def build_extended_rounds_21_to_100() -> list[dict[str, Any]]:
             {
                 "word": focus_word.title(),
                 "phonetic": f"/{focus_word.lower()}/",
-                "syllables": "-".join([focus_word.title()[k : k + 3] for k in range(0, len(focus_word), 3)]),
+                "syllables": " · ".join([focus_word.title()[k : k + 3] for k in range(0, len(focus_word), 3)]),
+                "picture_emoji": "🌟",
                 "meaning_en": f"Core keyword related to {topic.lower()}",
                 "meaning_ta": f"{topic} சார்ந்த முக்கியச் சொல்",
                 "example_sentence": fact,
@@ -361,7 +368,8 @@ def build_extended_rounds_21_to_100() -> list[dict[str, Any]]:
             {
                 "word": keyword.title(),
                 "phonetic": f"/{keyword.lower()}/",
-                "syllables": "-".join([keyword.title()[k : k + 3] for k in range(0, len(keyword), 3)]),
+                "syllables": " · ".join([keyword.title()[k : k + 3] for k in range(0, len(keyword), 3)]),
+                "picture_emoji": "📖",
                 "meaning_en": f"Key concept connected with {world}",
                 "meaning_ta": "அடிப்படைக் கருத்துச் சொல்",
                 "example_sentence": f"Understanding '{keyword.lower()}' helps in {topic.lower()}.",
@@ -370,7 +378,8 @@ def build_extended_rounds_21_to_100() -> list[dict[str, Any]]:
             {
                 "word": w1.title(),
                 "phonetic": f"/{w1.lower()}/",
-                "syllables": "-".join([w1.title()[k : k + 3] for k in range(0, len(w1), 3)]),
+                "syllables": " · ".join([w1.title()[k : k + 3] for k in range(0, len(w1), 3)]),
+                "picture_emoji": "✨",
                 "meaning_en": h1,
                 "meaning_ta": h1,
                 "example_sentence": f"Speak '{w1.lower()}' calmly inside a clear sentence.",
@@ -379,7 +388,8 @@ def build_extended_rounds_21_to_100() -> list[dict[str, Any]]:
             {
                 "word": w2.title(),
                 "phonetic": f"/{w2.lower()}/",
-                "syllables": "-".join([w2.title()[k : k + 3] for k in range(0, len(w2), 3)]),
+                "syllables": " · ".join([w2.title()[k : k + 3] for k in range(0, len(w2), 3)]),
+                "picture_emoji": "🌿",
                 "meaning_en": h2,
                 "meaning_ta": h2,
                 "example_sentence": f"Using '{w2.lower()}' accurately strengthens speaking clarity.",
@@ -400,12 +410,17 @@ def build_extended_rounds_21_to_100() -> list[dict[str, Any]]:
             "audio_text": pron_items_base[0]["word"],
             "explanation": "Pause briefly between words and sound every ending consonant clearly.",
             "class_variants": {
-                "1-4": {
+                "1-3": {
                     "target_text": pron_items_base[0]["word"],
                     "phonetic_tip": pron_items_base[0]["pronunciation_tip"],
                     "items": pron_items_base[:3],
                 },
-                "5-8": {
+                "4-5": {
+                    "target_text": pron_items_base[0]["word"],
+                    "phonetic_tip": pron_items_base[0]["pronunciation_tip"],
+                    "items": pron_items_base[:4],
+                },
+                "6-8": {
                     "target_text": pron_items_base[0]["word"],
                     "phonetic_tip": pron_items_base[0]["pronunciation_tip"],
                     "items": pron_items_base,
@@ -418,8 +433,10 @@ def build_extended_rounds_21_to_100() -> list[dict[str, Any]]:
             },
         })
 
-        # 4. Listening Exercises
-        stem_q, _, opts, cidx, expl = GRAMMAR_STEMS[domain_idx % len(GRAMMAR_STEMS)]
+        # 4. Listening Exercises (5 matched questions across all 4 class bands)
+        script_13 = f"Hello friends! In {world}, let us learn about {topic}. {fact} Remember the word {focus_word}!"
+        script_45 = f"Welcome to {world} Round {idx}. Today's story focus is {topic}. Notice the key word '{keyword}'. Remember: {fact}"
+        script_912 = f"Welcome to {world} Seminar Round {idx}. Today's communication briefing examines {topic} through '{keyword}' and '{focus_word}'. {fact}"
         out.append({
             "module_key": "listening",
             "round_number": idx,
@@ -427,40 +444,65 @@ def build_extended_rounds_21_to_100() -> list[dict[str, Any]]:
             "is_published": False,
             "min_pass_score": 60,
             "title": f"Round {idx}: {world} — Listening Brief ({topic})",
-            "description": f"Listen carefully to Leo's audio note on {topic.lower()} and answer.",
+            "description": f"Listen carefully to Leo's audio note on {topic.lower()} and answer 5 questions.",
             "difficulty": diff,
             "xp_reward": xp_val,
             "coins_reward": coin_val,
-            "audio_text": f"Welcome to {world} Round {idx}. Today's focus is {topic}. Remember: {fact}",
+            "audio_text": script_45,
             "explanation": f"Listen for the main action and key word '{keyword}'.",
             "class_variants": {
-                band: {
-                    "audio_script": f"Welcome to {world} Round {idx}. Today's focus is {topic}. {fact}",
+                "1-3": {
+                    "instruction": "Listen slowly to Leo and choose the matching answer.",
+                    "narration_speed": "slow",
+                    "story": script_13,
+                    "audio_script": script_13,
                     "items": [
-                        {
-                            "id": f"lst-r{idx}-1",
-                            "question": f"What is the main topic of Leo's Round {idx} audio clip?",
-                            "options": [topic, "Empty desert rocks", "Broken clocks", "Midnight traffic"],
-                            "correct_option_index": 0,
-                            "answer": topic,
-                            "explanation": f"Leo introduces '{topic}' right at the start.",
-                        },
-                        {
-                            "id": f"lst-r{idx}-2",
-                            "question": f"Which key idea does Leo highlight in '{topic}'?",
-                            "options": [
-                                "Ignore directions and rush",
-                                fact,
-                                "Throw plastic in rivers",
-                                "Stop reading forever",
-                            ],
-                            "correct_option_index": 1,
-                            "answer": fact,
-                            "explanation": f"Audio states: {fact}",
-                        },
+                        {"id": f"lst-r{idx}-1", "question": "Which world are we visiting?", "options": [world, "Dark basement", "Broken street", "Empty moon"], "option_emojis": ["🗺️", "🌑", "🚧", "🌑"], "correct_option_index": 0, "answer": world, "explanation": f"Leo says: In {world}!"},
+                        {"id": f"lst-r{idx}-2", "question": "What topic are we learning today?", "options": ["Snow shoes", topic, "Yellow paint", "Loud drums"], "option_emojis": ["🥾", "📖", "🎨", "🥁"], "correct_option_index": 1, "answer": topic, "explanation": f"Today's focus is {topic}."},
+                        {"id": f"lst-r{idx}-3", "question": "Which true sentence did Leo share?", "options": ["Ignore homework", fact, "Skip water", "Never read"], "option_emojis": ["❌", "✅", "💧", "🚫"], "correct_option_index": 1, "answer": fact, "explanation": fact},
+                        {"id": f"lst-r{idx}-4", "question": "Which special word did Leo tell us to remember?", "options": [focus_word.title(), "Plastic box", "Rusty lock", "Zero"], "option_emojis": ["⭐", "📦", "🔒", "0️⃣"], "correct_option_index": 0, "answer": focus_word.title(), "explanation": f"Leo says: Remember the word {focus_word}!"},
+                        {"id": f"lst-r{idx}-5", "question": "How did Leo greet listeners at the beginning?", "options": ["Good night!", "Hello friends!", "Go home!", "Stop talking!"], "option_emojis": ["🌙", "👋", "🏠", "🛑"], "correct_option_index": 1, "answer": "Hello friends!", "explanation": "Leo opened warmly with 'Hello friends!'."},
                     ],
-                }
-                for band in ("1-4", "5-8", "9-12")
+                },
+                "4-5": {
+                    "instruction": "Listen to the story and answer five comprehension questions.",
+                    "narration_speed": "normal",
+                    "story": script_45,
+                    "audio_script": script_45,
+                    "items": [
+                        {"id": f"lst-r{idx}-1", "question": f"What is the main topic of Leo's Round {idx} audio clip?", "options": [topic, "Empty desert rocks", "Broken clocks", "Midnight traffic"], "correct_option_index": 0, "answer": topic, "explanation": f"Leo introduces '{topic}' right at the start."},
+                        {"id": f"lst-r{idx}-2", "question": f"Which key idea does Leo highlight in '{topic}'?", "options": ["Ignore directions and rush", fact, "Throw plastic in rivers", "Stop reading forever"], "correct_option_index": 1, "answer": fact, "explanation": f"Audio states: {fact}"},
+                        {"id": f"lst-r{idx}-3", "question": "Which key vocabulary word did Leo highlight?", "options": [keyword.title(), "Bumpy bridge", "Foggy glass", "Loud horn"], "correct_option_index": 0, "answer": keyword.title(), "explanation": f"Leo asks you to notice '{keyword}'."},
+                        {"id": f"lst-r{idx}-4", "question": "Which DinoSpeak adventure zone hosts this round?", "options": [world, "Underground sewer", "Crowded highway", "Dark alley"], "correct_option_index": 0, "answer": world, "explanation": f"Welcome to {world} Round {idx}."},
+                        {"id": f"lst-r{idx}-5", "question": "Which round number was announced?", "options": [f"Round {idx - 1}", f"Round {idx}", f"Round {idx + 5}", "Round 1"], "correct_option_index": 1, "answer": f"Round {idx}", "explanation": f"The greeting explicitly welcomes you to Round {idx}."},
+                    ],
+                },
+                "6-8": {
+                    "instruction": "Listen carefully to intermediate details and facts.",
+                    "narration_speed": "normal",
+                    "story": script_45,
+                    "audio_script": script_45,
+                    "items": [
+                        {"id": f"lst-r{idx}-1", "question": f"What is the main topic of Leo's Round {idx} audio clip?", "options": [topic, "Empty desert rocks", "Broken clocks", "Midnight traffic"], "correct_option_index": 0, "answer": topic, "explanation": f"Leo introduces '{topic}' right at the start."},
+                        {"id": f"lst-r{idx}-2", "question": f"Which key idea does Leo highlight in '{topic}'?", "options": ["Ignore directions and rush", fact, "Throw plastic in rivers", "Stop reading forever"], "correct_option_index": 1, "answer": fact, "explanation": f"Audio states: {fact}"},
+                        {"id": f"lst-r{idx}-3", "question": "Which keyword is emphasized for attention?", "options": [keyword.title(), "Careless guess", "Silent alarm", "Wasted paper"], "correct_option_index": 0, "answer": keyword.title(), "explanation": f"The narration spotlights '{keyword}'."},
+                        {"id": f"lst-r{idx}-4", "question": "Where does this guided round take place?", "options": [world, "Outer asteroid", "Empty warehouse", "Subway tunnel"], "correct_option_index": 0, "answer": world, "explanation": f"Takes place in {world}."},
+                        {"id": f"lst-r{idx}-5", "question": "Which habit best supports remembering this audio note?", "options": ["Remember the core fact clearly", "Skip listening altogether", "Guess randomly", "Ignore keywords"], "correct_option_index": 0, "answer": "Remember the core fact clearly", "explanation": f"Audio highlights remembering: {fact}"},
+                    ],
+                },
+                "9-12": {
+                    "instruction": "Listen to the briefing and answer analytical comprehension questions.",
+                    "narration_speed": "normal",
+                    "story": script_912,
+                    "audio_script": script_912,
+                    "items": [
+                        {"id": f"lst-r{idx}-1", "question": "What subject does this seminar briefing examine?", "options": [topic, "Traffic fines", "Cancelled flights", "Broken timers"], "correct_option_index": 0, "answer": topic, "explanation": f"The briefing examines {topic}."},
+                        {"id": f"lst-r{idx}-2", "question": "Which two anchor concepts frame the discussion?", "options": [f"'{keyword}' and '{focus_word}'", "Guessing and rushing", "Silence and delay", "Noise and clutter"], "correct_option_index": 0, "answer": f"'{keyword}' and '{focus_word}'", "explanation": f"It examines {topic} through '{keyword}' and '{focus_word}'."},
+                        {"id": f"lst-r{idx}-3", "question": "Which central claim is presented in the briefing?", "options": ["Ignore evidence", fact, "Avoid practice", "Close notes early"], "correct_option_index": 1, "answer": fact, "explanation": fact},
+                        {"id": f"lst-r{idx}-4", "question": "Which adventure zone and round index are cited?", "options": [f"{world} Round {idx}", "City Park Round 1", "Sector Z Round 0", "Harbour Round 2"], "correct_option_index": 0, "answer": f"{world} Round {idx}", "explanation": f"Opens with Welcome to {world} Seminar Round {idx}."},
+                        {"id": f"lst-r{idx}-5", "question": "What communication format describes this clip best?", "options": ["Informative seminar briefing", "Fictional comedy dialogue", "Sports score ticker", "Train timetable list"], "correct_option_index": 0, "answer": "Informative seminar briefing", "explanation": "It delivers a concise educational seminar summary."},
+                    ],
+                },
             },
         })
 
