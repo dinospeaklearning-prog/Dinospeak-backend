@@ -1028,12 +1028,7 @@ def render_handwritten_notebook_pdf(
     bottom_margin = 16 * mm
     content_width = A4[0] - left_margin - right_margin
 
-    ai_engine = (material.ai_engine_used or "").lower()
-    provenance_note = (
-        "Gemini AI (Free Tier)"
-        if ai_engine.startswith("gemini")
-        else "Local Extractive Fallback (Free Offline)"
-    )
+    provenance_note = "Local Free Educational Engine"
     header_meta = {
         "class_level": material.class_level,
         "education_board": getattr(material, "education_board", "")

@@ -32,7 +32,6 @@ from app.schemas.module_rounds import (
     StudentModulesOverviewResponse,
 )
 from app.services.games_service import sync_student_rewards_and_progress
-from app.services.gemini_client import call_gemini_generate_content, parse_gemini_json
 from app.services.module_rounds_catalog import (
     DEFAULT_DINO_ACCESSORIES,
     MODULE_DEFINITIONS,
@@ -420,13 +419,6 @@ def _norm_words(txt: str) -> str:
     return re.sub(r"\s+", " ", NON_ALNUM_RE.sub(" ", (txt or "").lower())).strip()
 
 
-class _GeminiSpeakingEval(_PydanticBaseModel):
-    corrected_sentence: str = _PydanticField(..., min_length=1)
-    feedback_points: list[str] = _PydanticField(..., min_length=1)
-    grammar_tip: str = _PydanticField(..., min_length=3)
-    score_percent: int = _PydanticField(..., ge=0, le=100)
-
-
 def _evaluate_speaking_locally(
     *,
     spoken_text: str,
@@ -593,64 +585,14 @@ def evaluate_speaking_exercise(
     payload: SpeakingAnswerEvaluateRequest,
     settings: Settings,
 ) -> SpeakingAnswerEvaluateResponse:
-    """Evaluate a single Speaking Practice response using Gemini Free Tier when available, else local analyzer."""
-    local_eval = _evaluate_speaking_locally(
+    """Evaluate a single Speaking Practice response using DinoSpeak's local rule-based analyzer (zero external APIs)."""
+    return _evaluate_speaking_locally(
         spoken_text=payload.spoken_text,
         example_sentence=payload.example_sentence,
         keywords=payload.keywords,
         class_level=class_level,
         language=payload.language,
     )
-    cleaned = " ".join((payload.spoken_text or "").strip().split())
-    if not cleaned or not settings.GEMINI_API_KEY:
-        return local_eval
-
-    lang_note = (
-        "Write feedback_points and grammar_tip in clear Tamil (தமிழ்) while keeping corrected_sentence in English."
-        if payload.language == "ta"
-        else "Write all fields in simple, encouraging English."
-    )
-    prompt = (
-        f"You are DinoSpeak's English Speaking Coach evaluating a Class {class_level} student's spoken/typed response.\n"
-        f"Do not ask for or include any personal student information.\n"
-        f"{lang_note}\n"
-        f"Prompt: {payload.prompt_text or 'Speak clearly in complete sentences.'}\n"
-        f"Example model: {payload.example_sentence}\n"
-        f"Student response: {cleaned}\n\n"
-        "Return strict JSON:\n"
-        '- "corrected_sentence": natural grammatically correct version of student response (preserve meaning)\n'
-        '- "feedback_points": array of 2-3 short, constructive points about sentence structure, clarity, or details to add\n'
-        '- "grammar_tip": one concise actionable grammar or sentence suggestion\n'
-        '- "score_percent": honest integer 0-100 based only on grammar & completeness of the submitted response'
-    )
-    res = call_gemini_generate_content(
-        api_key=settings.GEMINI_API_KEY,
-        model=settings.GEMINI_MODEL,
-        max_rpm=settings.GEMINI_MAX_RPM,
-        payload={
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.3},
-        },
-        timeout=16.0,
-    )
-    if res.ok and res.text:
-        try:
-            parsed = _GeminiSpeakingEval.model_validate(parse_gemini_json(res.text))
-            resolved = res.model_used or settings.GEMINI_MODEL
-            # Keep deterministic word_count & matched_keywords grounded in real student input
-            return SpeakingAnswerEvaluateResponse(
-                accepted=parsed.score_percent >= 60,
-                score_percent=parsed.score_percent,
-                word_count=local_eval.word_count,
-                matched_keywords=local_eval.matched_keywords,
-                corrected_sentence=parsed.corrected_sentence,
-                feedback_points=parsed.feedback_points[:3],
-                grammar_tip=parsed.grammar_tip,
-                engine_source=f"gemini:{resolved}",
-            )
-        except Exception:
-            pass
-    return local_eval
 
 
 class _GeminiPronunciationEval(_PydanticBaseModel):
@@ -934,8 +876,6 @@ def _ensure_vosk_model() -> Any:
 
 
 def warmup_student_stt_engine(settings: Settings) -> dict[str, Any]:
-    if settings.GEMINI_API_KEY:
-        return {"ready": True, "engine": f"gemini:{settings.GEMINI_MODEL}"}
     model = _ensure_vosk_model()
     return {"ready": model is not None, "engine": "vosk-en-us", "detail": _VOSK_LAST_ERROR}
 
@@ -1081,7 +1021,7 @@ def transcribe_student_audio_bytes(
     elif clean_mime == "audio/mp3":
         clean_mime = "audio/mpeg"
 
-    # Fast local PCM silence guard before touching any external model
+    # Fast local PCM silence guard before touching recognizer
     if clean_mime in {"audio/wav", "audio/mpeg", "audio/flac"}:
         pcm_probe = _decode_pcm16_16khz_mono(audio_bytes, clean_mime)
         if pcm_probe == _SILENT_PCM:
@@ -1094,105 +1034,20 @@ def transcribe_student_audio_bytes(
                 engine_source="dinospeak-stt-check",
             )
 
-    last_res: Any = None
-    if settings.GEMINI_API_KEY:
-        b64_audio = base64.b64encode(audio_bytes).decode("ascii")
-        prompt = (
-            "Listen carefully to this short student voice clip. "
-            "Transcribe VERBATIM only the actual English words spoken by the student. "
-            "Do NOT correct grammar, do NOT complete cut-off words, and do NOT guess expected answers. "
-            "If the clip contains only silence, breathing, background noise, or unintelligible sound, set audible=false and transcript=''. "
-            "NEVER output placeholder digits like '00', timestamps, or stage directions like '[silence]'. "
-            'Return strict JSON: {"transcript": "<verbatim words or empty>", "audible": true/false}'
-        )
-        last_res = call_gemini_generate_content(
-            api_key=settings.GEMINI_API_KEY,
-            model=settings.GEMINI_MODEL,
-            max_rpm=settings.GEMINI_MAX_RPM,
-            payload={
-                "contents": [
-                    {
-                        "parts": [
-                            {"inline_data": {"mime_type": clean_mime, "data": b64_audio}},
-                            {"text": prompt},
-                        ]
-                    }
-                ],
-                "generationConfig": {"responseMimeType": "application/json", "temperature": 0.0, "maxOutputTokens": 256},
-            },
-            timeout=22.0,
-        )
-        if last_res.ok and last_res.text:
-            try:
-                parsed = parse_gemini_json(last_res.text)
-                if isinstance(parsed, dict):
-                    txt = " ".join(str(parsed.get("transcript") or "").strip().split())
-                    audible = bool(parsed.get("audible", bool(txt)))
-                    if re.fullmatch(r"(\[[^\]]*\]|\([^\)]*\)|0+|[^\w]+)", txt, re.IGNORECASE):
-                        txt = ""
-                    if not audible or not txt:
-                        return AudioTranscribeResponse(
-                            transcript="",
-                            audible=False,
-                            status="silent",
-                            error_code="no_speech",
-                            message="No clear speech heard. Speak a little louder near your microphone!",
-                            engine_source=f"gemini-stt:{last_res.model_used or settings.GEMINI_MODEL}",
-                        )
-                    return AudioTranscribeResponse(
-                        transcript=txt[:1200],
-                        audible=True,
-                        status="ok",
-                        error_code="",
-                        message="",
-                        engine_source=f"gemini-stt:{last_res.model_used or settings.GEMINI_MODEL}",
-                    )
-            except Exception as parse_exc:
-                logger.warning("Gemini STT JSON parse fallback (%s)", parse_exc.__class__.__name__)
-        else:
-            logger.warning(
-                "Gemini STT failed (error_code=%s status_code=%s mime=%s bytes=%d): %s",
-                last_res.error_code,
-                last_res.status_code,
-                clean_mime,
-                len(audio_bytes),
-                last_res.message,
-            )
-    else:
-        logger.info(
-            "GEMINI_API_KEY not configured in (%s); using keyless Vosk STT fallback.",
-            settings.ENVIRONMENT,
-        )
-
     vosk_res = _transcribe_with_vosk(audio_bytes, clean_mime)
     if vosk_res is not None:
         return vosk_res
 
-    if last_res is None and not settings.GEMINI_API_KEY:
-        return AudioTranscribeResponse(
-            transcript="",
-            audible=True,
-            status="unavailable",
-            error_code="missing_api_key",
-            message="Couldn't check your voice right now. Let's try again!",
-            engine_source="dinospeak-stt-unconfigured",
-        )
-
-    if last_res is not None and (last_res.error_code == "quota_exceeded" or last_res.status_code == 429):
-        return AudioTranscribeResponse(
-            transcript="",
-            audible=True,
-            status="quota_exceeded",
-            error_code="quota_exceeded",
-            message="Voice helper is resting right now. Wait a moment and tap Retry!",
-            engine_source="dinospeak-stt-quota",
-        )
-
+    logger.warning(
+        "Vosk STT could not decode audio format=%s (%d bytes); client WAV conversion required.",
+        clean_mime,
+        len(audio_bytes),
+    )
     return AudioTranscribeResponse(
         transcript="",
         audible=True,
         status="unavailable",
-        error_code=str(getattr(last_res, "error_code", "") or "stt_error"),
+        error_code="unsupported_audio_format",
         message="Couldn't check your voice right now. Let's try again!",
         engine_source="dinospeak-stt-unavailable",
     )
@@ -1532,13 +1387,6 @@ def grade_and_submit_module_round(
 _AI_COACH_CACHE: dict[tuple[Any, ...], ModuleAICoachResponse] = {}
 
 
-class _GeminiModuleCoachPayload(_PydanticBaseModel):
-    hint_text: str = _PydanticField(..., min_length=3)
-    explanation_en: str = _PydanticField(..., min_length=3)
-    explanation_ta: str = _PydanticField(..., min_length=3)
-    improved_answer: str = _PydanticField(default="")
-
-
 def run_module_ai_coach(
     *,
     db: Session,
@@ -1636,58 +1484,6 @@ def run_module_ai_coach(
         engine_source="dinospeak-local-coach",
     )
 
-    # Hints and predefined question explanations ALWAYS resolve locally (never spend Gemini quota on Hints or static MCQ answers).
-    if payload.action in {"hint", "explain"} or not settings.GEMINI_API_KEY:
-        return local_resp
-
-    module_focus = {
-        "grammar": "grammar rule, tense/agreement correction, and clear improved sentence example",
-        "vocabulary": "word meaning, natural context example, and synonym/antonym relationship",
-        "reading": "passage-grounded comprehension clue or summary improvement (ONLY using facts present in the passage!)",
-    }.get(module_key, "clear English guidance")
-
-    prompt = (
-        f"You are DinoSpeak's AI Coach helping a Class {class_level} student in '{module_key}'.\n"
-        f"Requested action: {payload.action}.\n"
-        f"Focus on: {module_focus}.\n"
-        "Never include student personal details. Never invent facts outside the provided passage or question.\n"
-        f"Question: {payload.question_text or q_meta.get('question', '')}\n"
-        + (f"Passage:\n{passage_str}\n" if passage_str else "")
-        + (f"Word: {payload.word or q_meta.get('word', '')}\n" if (payload.word or q_meta.get("word")) else "")
-        + (f"Student Answer: {student_ans}\n" if student_ans else "")
-        + (f"Verified Reference Answer: {expected_ans}\n" if payload.action != "hint" and expected_ans else "")
-        + "\nReturn strict JSON with keys:\n"
-        '- "hint_text": helpful gentle hint WITHOUT giving away the answer if action is hint\n'
-        '- "explanation_en": crisp 1-2 sentence English explanation appropriate for Class ' + str(class_level) + "\n"
-        '- "explanation_ta": crisp natural Tamil (தமிழ்) translation/explanation\n'
-        '- "improved_answer": refined sentence example, word usage tip, or concise summary note'
-    )
-    res = call_gemini_generate_content(
-        api_key=settings.GEMINI_API_KEY,
-        model=settings.GEMINI_MODEL,
-        max_rpm=settings.GEMINI_MAX_RPM,
-        payload={
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.25},
-        },
-        timeout=15.0,
-    )
-    if res.ok and res.text:
-        try:
-            parsed = _GeminiModuleCoachPayload.model_validate(parse_gemini_json(res.text))
-            resolved = res.model_used or settings.GEMINI_MODEL
-            ai_resp = ModuleAICoachResponse(
-                action=payload.action,
-                hint_text=parsed.hint_text,
-                explanation_en=parsed.explanation_en,
-                explanation_ta=parsed.explanation_ta,
-                improved_answer=parsed.improved_answer or improved_local,
-                is_ai_available=True,
-                engine_source=f"gemini:{resolved}",
-            )
-            if cacheable:
-                _AI_COACH_CACHE[cache_key] = ai_resp
-            return ai_resp
-        except Exception:
-            pass
+    if cacheable:
+        _AI_COACH_CACHE[cache_key] = local_resp
     return local_resp

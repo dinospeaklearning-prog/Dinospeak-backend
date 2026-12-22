@@ -12,10 +12,10 @@ from typing import Any
 MODULE_DEFINITIONS: tuple[dict[str, Any], ...] = (
     {
         "module_key": "ai_tutor",
-        "title": "AI English Tutor",
-        "tamil_title": "AI ஆங்கில ஆசிரியர்",
-        "description": "Guided interactive English conversation, grammar correction, and sentence coaching rounds.",
-        "emoji": "🤖",
+        "title": "English Tutor",
+        "tamil_title": "ஆங்கில ஆசிரியர்",
+        "description": "Guided interactive English lessons, grammar correction, and sentence coaching rounds.",
+        "emoji": "🎓",
         "color_hex": "#7C3AED",
     },
     {

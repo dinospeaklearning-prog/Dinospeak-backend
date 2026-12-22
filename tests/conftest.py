@@ -22,12 +22,9 @@ os.environ["DIRECT_PDF_DIR"] = str(BACKEND_DIR / ".pytest_uploads" / "direct_pdf
 # Isolated test-only admin & offline AI defaults (never burn Free Tier quota in automated tests)
 os.environ["ADMIN_USERNAME"] = "pytest_admin"
 os.environ["ADMIN_PASSWORD"] = "PytestOnly@Admin99"
-os.environ["GEMINI_API_KEY"] = ""
-os.environ["GEMINI_MODEL"] = "auto"
 
 from app.core.config import get_settings  # noqa: E402
 from app.core.rate_limit import rate_limiter  # noqa: E402
-from app.services.gemini_client import clear_gemini_runtime_state  # noqa: E402
 from app.core.security import configure_single_owner_admin  # noqa: E402
 from app.db.session import SessionLocal  # noqa: E402
 
@@ -45,7 +42,6 @@ def _migrate_isolated_test_database() -> None:
 @pytest.fixture(autouse=True)
 def _reset_rate_limiter_and_test_admin() -> None:
     rate_limiter.reset()
-    clear_gemini_runtime_state()
     settings = get_settings()
     with SessionLocal() as db:
         configure_single_owner_admin(

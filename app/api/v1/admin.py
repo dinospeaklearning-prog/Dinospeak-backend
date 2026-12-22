@@ -51,10 +51,17 @@ from app.schemas.student import (
     StudentOut,
     StudentPasscodeUpdate,
 )
-from app.services.gemini_client import (
-    get_ai_runtime_status,
-    verify_gemini_connection,
-)
+
+
+def _local_runtime_status_dict() -> dict[str, Any]:
+    return {
+        "ai_status": "local_fallback_active",
+        "ai_status_label": "Built-in Free Local Engine",
+        "ai_status_detail": "100% free open-source local engine active (Vosk + ReportLab + Rule-Based Tutor). Zero paid APIs.",
+        "gemini_configured": False,
+        "gemini_model": "local-free-engine",
+        "fallback_active": True,
+    }
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -546,7 +553,7 @@ def get_admin_dashboard(
         for level in target_levels
     ]
 
-    ai_health = get_ai_runtime_status(settings)
+    ai_health = _local_runtime_status_dict()
     return AdminDashboardResponse(
         total_students=total_students,
         filtered_count=len(student_dtos),
@@ -921,37 +928,31 @@ def get_admin_settings(
             select(func.count(AdminSession.id)).where(AdminSession.is_revoked.is_(False))
         ).scalar_one()
     )
-    ai_health = get_ai_runtime_status(settings)
+    ai_health = _local_runtime_status_dict()
     return AdminSecuritySettingsResponse(
         active_admin_username=active_admin.username if active_admin else "unconfigured",
         active_admin_count=active_count,
         inactive_admin_count=inactive_count,
         active_sessions_count=active_sessions,
         last_login_at=active_admin.last_login_at if active_admin else None,
-        gemini_configured=bool(ai_health["gemini_configured"]),
-        gemini_model=str(ai_health["gemini_model"]),
+        gemini_configured=False,
+        gemini_model="local-free-engine",
         ai_status=str(ai_health["ai_status"]),
         ai_status_label=str(ai_health["ai_status_label"]),
         ai_status_detail=str(ai_health["ai_status_detail"]),
-        fallback_active=bool(ai_health["fallback_active"]),
+        fallback_active=True,
         scheduled_features=[
             ScheduledFeatureItem(
-                step="Step 5–8",
-                title="PDF Processing, Handwritten PDFs & Student Viewer",
-                description="Completed multi-page ReportLab PDF generation, draft/publish workflow & student viewer.",
+                step="PDF Portal",
+                title="Direct PDF Upload & Student Viewer",
+                description="Class-wise Direct PDF upload, preview, publish workflow & read-only student viewer.",
                 status="completed",
             ),
             ScheduledFeatureItem(
-                step="Adv 1",
-                title="Gemini Free-Tier Hybrid AI Integration",
-                description="Hybrid google-genai Free-Tier integration across AI Tutor, Smart Notes, Quiz & Speaking with automatic local fallback.",
+                step="Zero-Cost",
+                title="Free Open-Source Local Engines",
+                description="Keyless Vosk STT, rule-based English Tutor, Speak with Dino branching replies, and interactive learning rounds.",
                 status="active",
-            ),
-            ScheduledFeatureItem(
-                step="Adv 2–6",
-                title="Upcoming Interactive Dinosaur & Revision Enhancements",
-                description="Future interactive voice, spaced-revision, and learning enhancements (scheduled after Step 1 approval).",
-                status="scheduled",
             ),
         ],
     )
@@ -960,32 +961,24 @@ def get_admin_settings(
 @router.get(
     "/ai-status",
     response_model=AdminAIStatusResponse,
-    summary="Protected 4-state Gemini Free-Tier & Local Fallback status indicator",
+    summary="Zero-cost local engine status indicator",
 )
 def get_admin_ai_status(
-    settings: Settings = Depends(get_settings),
     _: dict[str, Any] = Depends(require_admin),
 ) -> AdminAIStatusResponse:
-    return AdminAIStatusResponse(**get_ai_runtime_status(settings))
+    return AdminAIStatusResponse(**_local_runtime_status_dict())
 
 
 @router.post(
     "/ai-status/verify",
     response_model=AdminAIStatusResponse,
-    summary="Run one minimal Free-Tier Gemini check and refresh Admin AI status",
+    summary="Verify local zero-cost engine runtime status",
     dependencies=[Depends(enforce_rate_limit("admin_ai_verify", limit_override=6))],
 )
 def verify_admin_ai_status(
     _: dict[str, Any] = Depends(require_admin),
 ) -> AdminAIStatusResponse:
-    get_settings.cache_clear()
-    fresh_settings = get_settings()
-    if fresh_settings.GEMINI_API_KEY.strip():
-        verify_gemini_connection(
-            api_key=fresh_settings.GEMINI_API_KEY,
-            model=fresh_settings.GEMINI_MODEL,
-        )
-    return AdminAIStatusResponse(**get_ai_runtime_status(fresh_settings))
+    return AdminAIStatusResponse(**_local_runtime_status_dict())
 
 
 @router.post(

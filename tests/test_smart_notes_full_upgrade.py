@@ -159,68 +159,8 @@ def test_smart_notes_full_upgrade_workflow_quota_pause_resume_and_strict_securit
         assert up_json["page_count"] == 12
         assert up_json["total_headings_count"] >= 6
 
-        # 4. Simulate chunked Gemini Free-Tier hitting 429 Quota Pause after chunk 1
-        call_counter = {"count": 0}
-        monkeypatch.setenv("GEMINI_API_KEY", "AIzaSyPytestFakeKeyForMock123456789")
-        monkeypatch.setenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
-        get_settings.cache_clear()
-
-        class FakeGeminiResponse:
-            def __init__(self, ok: bool, text: str = "", error_code: str = "", message: str = ""):
-                self.ok = ok
-                self.text = text
-                self.error_code = error_code
-                self.message = message
-                self.model_used = "gemini-3.5-flash-lite"
-
-        def mock_gemini_generate_content(*, api_key, model, max_rpm, payload, timeout=55.0):
-            call_counter["count"] += 1
-            prompt = str(payload["contents"][0]["parts"][0]["text"])
-            # First chunk succeeds; second chunk raises quota_exceeded unless resumed later
-            if call_counter["count"] == 2 and "chunk 2 of" in prompt.lower():
-                return FakeGeminiResponse(
-                    False,
-                    error_code="quota_exceeded",
-                    message="429 Free-Tier RPM paused",
-                )
-            cards = [
-                {
-                    "title": f"Electrostatic Concept Batch {call_counter['count']}",
-                    "summary": "• Key concept point grounded in textbook\n• Covers Gauss Law & Flux",
-                    "section_type": "concept",
-                    "keywords": ["Electrostatics", "Gauss Law", "Electric Flux"],
-                    "definitions": ["Electric flux equals field dot area vector."],
-                    "examples": ["Charged spherical shell field"],
-                    "color_theme": "sky_blue",
-                    "source_pages": [1, 2, 3, 4],
-                    "formulas": [
-                        {
-                            "name": "Gauss Law",
-                            "expression": "Phi = Q / epsilon_0",
-                            "meaning": "Net electric flux",
-                            "page_ref": 1,
-                        }
-                    ],
-                    "exam_qas": [
-                        {
-                            "question": "State Gauss's Law.",
-                            "answer": "Net flux equals enclosed charge over epsilon_0.",
-                            "marks": 2,
-                            "page_ref": 1,
-                        }
-                    ],
-                    "mind_map": {
-                        "center": "Electrostatics",
-                        "branches": [{"topic": "Gauss Law", "subpoints": ["Flux", "Charge"]}],
-                    },
-                    "diagram_spec": None,
-                }
-            ]
-            return FakeGeminiResponse(True, text=json.dumps(cards))
-
-        monkeypatch.setattr(ai_notes, "call_gemini_generate_content", mock_gemini_generate_content)
-
-        paused_res = client.post(
+        # 4. Generate Smart Notes using pure local extractive engine (zero Gemini API calls)
+        gen_res = client.post(
             f"/api/v1/admin/materials/{mat_id}/generate-notes",
             headers=admin_hdr,
             json={
@@ -228,34 +168,18 @@ def test_smart_notes_full_upgrade_workflow_quota_pause_resume_and_strict_securit
                 "education_board": "Tamil Nadu State Board",
                 "background": False,
                 "resume": False,
-                "allow_fallback": False,
+                "allow_fallback": True,
             },
         )
-        assert paused_res.status_code == 200
-        assert paused_res.json()["generation_status"] == "paused_quota"
-
-        # Publish MUST be strictly blocked while paused_quota
-        blocked_pub = client.post(
-            f"/api/v1/admin/materials/{mat_id}/publish-all",
-            headers=admin_hdr,
-        )
-        assert blocked_pub.status_code == 400
-
-        # 5. Resume generation -> succeeds cleanly using cached Chunk 1 + finishes remaining chunks!
-        resumed_res = client.post(
-            f"/api/v1/admin/materials/{mat_id}/generate-notes",
-            headers=admin_hdr,
-            json={"background": False, "resume": True, "allow_fallback": True},
-        )
-        assert resumed_res.status_code == 200
-        rj = resumed_res.json()
+        assert gen_res.status_code == 200
+        rj = gen_res.json()
         assert rj["generation_status"] == "ready"
-        assert rj["generation_method_label"] == "Gemini AI (Free Tier)"
+        assert rj["generation_method_label"] == "Local Extractive Engine (Free)"
         assert rj["processed_page_count"] == 12
         assert rj["generated_page_count"] >= 1
         assert rj["generated_count"] >= 1
 
-        # Verify generated PDF exists on disk in GENERATED_PDF_DIR and is valid PDF
+        # Verify generated PDF exists and is a valid PDF
         exp_res = client.get(
             f"/api/v1/admin/materials/{mat_id}/export-pdf",
             headers=admin_hdr,

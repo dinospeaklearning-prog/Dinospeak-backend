@@ -141,58 +141,16 @@ def test_phase4_speaking_pronunciation_listening_conversation_and_tracking() -> 
         _cleanup_test_student()
 
 
-def test_phase4_speaking_gemini_and_fallback(monkeypatch) -> None:
-    from types import SimpleNamespace
-    from google import genai
-
+def test_phase4_speaking_local_branching_conversation() -> None:
     scenario = CONVERSATION_SCENARIOS[0]
-    payload = {
-        "dino_reply": "That is awesome! What book are you reading this week?",
-        "gentle_tip": "Great complete sentence! Keep speaking clearly.",
-        "clarity_score": 95,
-    }
-
-    class OkClient:
-        def __init__(self, *, api_key: str, http_options=None):
-            self.models = SimpleNamespace(
-                generate_content=lambda **kw: SimpleNamespace(
-                    text=json.dumps(payload),
-                    candidates=[
-                        SimpleNamespace(
-                            finish_reason="STOP",
-                            content=SimpleNamespace(parts=[SimpleNamespace(thought=False, text=json.dumps(payload))]),
-                        )
-                    ],
-                    prompt_feedback=None,
-                )
-            )
-
-    monkeypatch.setattr(genai, "Client", OkClient)
-    turn, engine = generate_conversation_turn(
-        scenario=scenario,
-        student_message="I enjoy reading dinosaur stories.",
-        turn_index=0,
-        class_level=5,
-        recent_history=[],
-        settings=Settings(GEMINI_API_KEY="test-key", GEMINI_MODEL="gemini-3.8-flash"),
-    )
-    assert engine == "gemini:gemini-3.8-flash"
-    assert turn.clarity_score == 95
-
-    class FailClient:
-        def __init__(self, *, api_key: str, http_options=None):
-            self.models = SimpleNamespace(
-                generate_content=lambda **kw: (_ for _ in ()).throw(TimeoutError("timeout"))
-            )
-
-    monkeypatch.setattr(genai, "Client", FailClient)
     fb_turn, fb_engine = generate_conversation_turn(
         scenario=scenario,
-        student_message="I enjoy reading dinosaur stories.",
+        student_message="Hello! I enjoy reading dinosaur stories at school.",
         turn_index=0,
         class_level=5,
         recent_history=[],
-        settings=Settings(GEMINI_API_KEY="test-key", GEMINI_MODEL="gemini-3.8-flash"),
+        settings=Settings(),
     )
     assert fb_engine == "dinospeak-conversation-v1"
     assert fb_turn.clarity_score >= 60
+    assert len(fb_turn.dino_reply) > 10

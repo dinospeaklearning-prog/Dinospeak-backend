@@ -378,7 +378,7 @@ def extract_pdf_with_pymupdf(
     Parse ALL pages of an uploaded PDF using PyMuPDF (fitz):
     - Extracts page-numbered text, ordered headings/subheadings, tables, and formulas.
     - Detects unreadable pages explicitly instead of silently skipping them.
-    - Renders image-only/scanned pages to PNGs so multimodal Gemini OCR can analyze them.
+    - Renders image-only/scanned pages cleanly to PNGs for inspection.
     """
     if not file_bytes.startswith(b"%PDF-"):
         raise ValueError("Uploaded file is not a valid PDF document.")
@@ -483,7 +483,7 @@ def extract_pdf_with_pymupdf(
                 text_sections.append(f"[Page {page_no}]\n{page_text}")
             elif is_scanned:
                 text_sections.append(
-                    f"[Page {page_no}]\n[Scanned page rendered to PNG ({rendered_count}) — Gemini Vision OCR ready]"
+                    f"[Page {page_no}]\n[Scanned page rendered to PNG ({rendered_count})]"
                 )
             elif unreadable:
                 text_sections.append(f"[Page {page_no}]\n[Unreadable page detected]")

@@ -291,123 +291,20 @@ def test_phase2_pdf_upload_ai_notes_publishing_and_class_isolation() -> None:
         _cleanup_phase2_test_data()
 
 
-def test_gemini_api_integration_when_configured(monkeypatch) -> None:
-    from types import SimpleNamespace
-    from google import genai
-
-    captured: dict = {}
-
-    payload = [
-        {
-            "title": "Sunlight Powers Photosynthesis",
-            "summary": "Plants use sunlight, water, and air to make food in their leaves.",
-            "keywords": ["Photosynthesis", "Chlorophyll", "Sunlight"],
-            "definitions": ["Chlorophyll is the green pigment that absorbs light."],
-            "examples": ["Spinach leaves make glucose using sunlight."],
-            "color_theme": "dino_green",
-        }
-    ]
-
-    class FakeClient:
-        def __init__(self, *, api_key: str, http_options=None):
-            captured["api_key"] = api_key
-            self.models = SimpleNamespace(generate_content=self._gen)
-
-        def _gen(self, *, model: str, contents=None, config=None):
-            captured["model"] = model
-            captured["config"] = config
-            return SimpleNamespace(
-                text=json.dumps(payload),
-                candidates=[
-                    SimpleNamespace(
-                        finish_reason="STOP",
-                        content=SimpleNamespace(parts=[SimpleNamespace(thought=False, text=json.dumps(payload))]),
-                    )
-                ],
-                prompt_feedback=None,
-            )
-
-    monkeypatch.setattr(genai, "Client", FakeClient)
-    cfg = Settings(GEMINI_API_KEY="test-gemini-key", GEMINI_MODEL="gemini-3.8-flash")
-
-    notes, engine = generate_sticky_notes(
-        extracted_text="Photosynthesis uses chlorophyll and sunlight to make glucose.",
-        subject_name="Science",
-        chapter_title="Plant Nutrition",
-        class_level=7,
-        settings=cfg,
-    )
-
-    assert engine == "gemini:gemini-3.8-flash"
-    assert len(notes) == 1
-    assert notes[0].title == "Sunlight Powers Photosynthesis"
-    assert notes[0].color_theme == "dino_green"
-    assert captured["api_key"] == "test-gemini-key"
-    assert captured["model"] == "gemini-3.8-flash"
-    assert getattr(captured["config"], "response_mime_type", None) == "application/json"
-
-
-def test_builtin_fallback_when_gemini_unavailable(monkeypatch) -> None:
-    from types import SimpleNamespace
-    from google import genai
-    from google.genai import errors as genai_errors
-    from app.services import gemini_client
-
-    monkeypatch.setattr(gemini_client.time, "sleep", lambda _s: None)
+def test_local_extractive_notes_generation_zero_gemini() -> None:
     sample_text = (
         "Photosynthesis Overview\n"
         "Photosynthesis is the process by which green plants make food.\n"
         "For example, green leaves absorb sunlight to produce glucose."
     )
-
-    class ErrorClient:
-        def __init__(self, *, api_key: str, http_options=None):
-            self.models = SimpleNamespace(
-                generate_content=lambda **kw: (_ for _ in ()).throw(
-                    genai_errors.APIError(
-                        503,
-                        {"error": {"code": 503, "message": "Unavailable", "status": "UNAVAILABLE"}},
-                    )
-                )
-            )
-
-    monkeypatch.setattr(genai, "Client", ErrorClient)
-    cfg_http_err = Settings(GEMINI_API_KEY="test-gemini-key", GEMINI_MODEL="gemini-3.8-flash")
-    notes_503, engine_503 = generate_sticky_notes(
-        extracted_text=sample_text,
-        subject_name="Science",
-        chapter_title="Plant Nutrition",
-        class_level=7,
-        settings=cfg_http_err,
-    )
-    assert engine_503 == "local-extractive-fallback"
-    assert len(notes_503) >= 1
-    assert any("Photosynthesis" in n.summary or "Photosynthesis" in n.title for n in notes_503)
-
-    class TimeoutClient:
-        def __init__(self, *, api_key: str, http_options=None):
-            self.models = SimpleNamespace(
-                generate_content=lambda **kw: (_ for _ in ()).throw(TimeoutError("Request timed out"))
-            )
-
-    monkeypatch.setattr(genai, "Client", TimeoutClient)
-    notes_timeout, engine_timeout = generate_sticky_notes(
-        extracted_text=sample_text,
-        subject_name="Science",
-        chapter_title="Plant Nutrition",
-        class_level=7,
-        settings=cfg_http_err,
-    )
-    assert engine_timeout == "local-extractive-fallback"
-    assert len(notes_timeout) >= 1
-
-    cfg_unconfigured = Settings(GEMINI_API_KEY="")
+    cfg_local = Settings()
     notes_local, engine_local = generate_sticky_notes(
         extracted_text=sample_text,
         subject_name="Science",
         chapter_title="Plant Nutrition",
         class_level=7,
-        settings=cfg_unconfigured,
+        settings=cfg_local,
     )
     assert engine_local == "local-extractive-fallback"
     assert len(notes_local) >= 1
+    assert any("Photosynthesis" in n.summary or "Photosynthesis" in n.title for n in notes_local)

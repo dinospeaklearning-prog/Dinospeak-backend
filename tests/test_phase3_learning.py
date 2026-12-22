@@ -235,79 +235,14 @@ def test_phase3_text_and_pdf_topics_quiz_scoring_and_grade_restrictions() -> Non
         _cleanup_phase3_test_data()
 
 
-def test_phase3_gemini_integration_and_fallback(monkeypatch) -> None:
-    from types import SimpleNamespace
-    from google import genai
-
-    payload = {
-        "title": "Friendly Fractions",
-        "explanation": "A fraction shows equal parts of one whole pizza or pie.",
-        "examples": ["Half of an apple is 1/2."],
-        "practice_questions": [
-            {
-                "question": "If you cut a cake into 4 equal slices and eat 1, what fraction did you eat?",
-                "hint": "1 slice out of 4 total slices.",
-                "answer": "1/4",
-            }
-        ],
-        "quiz_questions": [
-            {
-                "question_text": "What does a fraction show?",
-                "options": [
-                    "Equal parts of a whole",
-                    "Only big numbers",
-                    "Days in a year",
-                    "Animal names",
-                ],
-                "correct_option_index": 0,
-                "explanation": "Fractions represent equal parts of a whole.",
-            }
-        ],
-        "color_theme": "sky_blue",
-    }
-
-    class OkClient:
-        def __init__(self, *, api_key: str, http_options=None):
-            self.models = SimpleNamespace(
-                generate_content=lambda **kw: SimpleNamespace(
-                    text=json.dumps(payload),
-                    candidates=[
-                        SimpleNamespace(
-                            finish_reason="STOP",
-                            content=SimpleNamespace(parts=[SimpleNamespace(thought=False, text=json.dumps(payload))]),
-                        )
-                    ],
-                    prompt_feedback=None,
-                )
-            )
-
-    monkeypatch.setattr(genai, "Client", OkClient)
-    pkg, engine = generate_learning_topic_package(
-        source_text="Fractions show equal parts of a whole.",
-        topic_title="Fractions",
-        subject_name="Math",
-        chapter_title="Equal Parts",
-        class_level=3,
-        settings=Settings(GEMINI_API_KEY="test-key", GEMINI_MODEL="gemini-3.8-flash"),
-    )
-    assert engine == "gemini:gemini-3.8-flash"
-    assert pkg.title == "Friendly Fractions"
-    assert pkg.color_theme == "sky_blue"
-
-    class FailClient:
-        def __init__(self, *, api_key: str, http_options=None):
-            self.models = SimpleNamespace(
-                generate_content=lambda **kw: (_ for _ in ()).throw(TimeoutError("timeout"))
-            )
-
-    monkeypatch.setattr(genai, "Client", FailClient)
+def test_phase3_local_learning_package_zero_gemini() -> None:
     fb_pkg, fb_engine = generate_learning_topic_package(
         source_text="Fractions show equal parts of a whole. For example, 1/2 is half of a pizza.",
         topic_title="Fractions",
         subject_name="Math",
         chapter_title="Equal Parts",
         class_level=3,
-        settings=Settings(GEMINI_API_KEY="test-key", GEMINI_MODEL="gemini-3.8-flash"),
+        settings=Settings(),
     )
     assert fb_engine == "dinospeak-learning-v1"
     assert len(fb_pkg.quiz_questions) == 3

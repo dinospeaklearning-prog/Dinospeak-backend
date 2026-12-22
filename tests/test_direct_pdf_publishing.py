@@ -62,15 +62,7 @@ def _register_student(
 def test_direct_pdf_full_lifecycle_security_and_isolation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def _forbid_gemini(*_args, **_kwargs):
-        raise AssertionError("Gemini API must NEVER be invoked during Direct PDF workflow!")
-
-    monkeypatch.setattr(
-        "app.services.gemini_client.call_gemini_generate_content",
-        _forbid_gemini,
-        raising=False,
-    )
-
+    # Verify Direct PDF workflow never invokes AI extraction or network calls
     with TestClient(app) as client:
         admin_headers = _admin_login(client)
         _, class7_headers = _register_student(

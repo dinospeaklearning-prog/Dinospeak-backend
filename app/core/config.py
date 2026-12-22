@@ -57,9 +57,6 @@ class Settings(BaseSettings):
     RENDERED_PAGES_DIR: str = str(_DEFAULT_STORAGE_ROOT / "uploads" / "rendered_pages")
     DIRECT_PDF_DIR: str = str(_DEFAULT_STORAGE_ROOT / "uploads" / "direct_pdfs")
     MAX_PDF_SIZE_MB: int = 25
-    GEMINI_API_KEY: str = ""
-    GEMINI_MODEL: str = "auto"
-    GEMINI_MAX_RPM: int = 12
 
     CORS_ORIGINS: list[str] = [
         "http://localhost:8081",

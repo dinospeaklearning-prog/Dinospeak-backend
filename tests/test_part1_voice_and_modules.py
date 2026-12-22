@@ -7,15 +7,12 @@ from app.core.config import get_settings
 from app.db.session import SessionLocal
 from app.main import app
 from app.models.student import Student
-from app.services import gemini_client
-from app.services.gemini_client import clear_gemini_runtime_state
 from app.services.tts_service import _normalize_rate, _shape_teacher_text
 
 TEST_PHONES = ("+919666001102", "+919666001105", "+919666001111")
 
 
 def _cleanup() -> None:
-    clear_gemini_runtime_state()
     with SessionLocal() as db:
         db.execute(delete(Student).where(Student.phone_number.in_(TEST_PHONES)))
         db.commit()
@@ -175,9 +172,7 @@ def test_audio_transcription_fallback_endpoint(monkeypatch) -> None:
         assert res_silent.json()["status"] == "silent"
         assert res_silent.json()["transcript"] == ""
 
-        # Missing API key returns child-friendly unavailable message without fake text
-        monkeypatch.setenv("GEMINI_API_KEY", "")
-        get_settings.cache_clear()
+        # Unrecognized non-WAV container returns clean child-friendly unavailable message without fake text
         res_off = client.post(
             "/api/v1/student/modules/transcribe-audio",
             headers=hdr,
@@ -185,98 +180,9 @@ def test_audio_transcription_fallback_endpoint(monkeypatch) -> None:
         )
         assert res_off.status_code == 200
         assert res_off.json()["status"] == "unavailable"
-        assert res_off.json()["error_code"] == "missing_api_key"
+        assert res_off.json()["error_code"] == "unsupported_audio_format"
         assert res_off.json()["transcript"] == ""
         assert "offline" not in res_off.json()["message"].lower()
-
-        # Verify different spoken words return distinct verbatim transcripts and never expected answers
-        spoken_map = {
-            b"WEBM_ARTICULATE": '{"transcript": "Articulate", "audible": true}',
-            b"WEBM_APPLE": '{"transcript": "Apple", "audible": true}',
-            b"WEBM_SENTENCE": '{"transcript": "I wake up early and brush my teeth", "audible": true}',
-        }
-
-        class SttClient:
-            def __init__(self, *, api_key: str, http_options=None):
-                self.models = self
-
-            def generate_content(self, *, model: str, contents, config=None):
-                blob_bytes = b""
-                for item in contents:
-                    data_bytes = getattr(getattr(item, "inline_data", None), "data", None)
-                    if data_bytes:
-                        blob_bytes = data_bytes
-                        break
-                raw = '{"transcript": "I wake up early and brush my teeth", "audible": true}'
-                for prefix, payload_json in spoken_map.items():
-                    if blob_bytes.startswith(prefix):
-                        raw = payload_json
-                        break
-                return SimpleNamespace(
-                    text=raw,
-                    candidates=[
-                        SimpleNamespace(
-                            finish_reason="STOP",
-                            content=SimpleNamespace(parts=[SimpleNamespace(text=raw, thought=False)]),
-                        )
-                    ],
-                    prompt_feedback=None,
-                )
-
-        monkeypatch.setattr(gemini_client.genai, "Client", SttClient)
-        monkeypatch.setenv("GEMINI_API_KEY", "synthetic-mock-gemini-key")
-        monkeypatch.setenv("GEMINI_MODEL", "gemini-2.5-flash")
-        get_settings.cache_clear()
-
-        res_art = client.post(
-            "/api/v1/student/modules/transcribe-audio",
-            headers=hdr,
-            files={"file": ("voice.webm", b"WEBM_ARTICULATE" + b"\x00" * 2048, "audio/webm")},
-        )
-        assert res_art.status_code == 200
-        assert res_art.json()["status"] == "ok"
-        assert res_art.json()["transcript"] == "Articulate"
-
-        res_app = client.post(
-            "/api/v1/student/modules/transcribe-audio",
-            headers=hdr,
-            files={"file": ("voice.mp4", b"WEBM_APPLE" + b"\x00" * 2048, "audio/mp4")},
-        )
-        assert res_app.status_code == 200
-        assert res_app.json()["status"] == "ok"
-        assert res_app.json()["transcript"] == "Apple"
-
-        res_ok = client.post(
-            "/api/v1/student/modules/transcribe-audio",
-            headers=hdr,
-            files={"file": ("voice.webm", b"WEBM_SENTENCE" + b"\x00" * 2048, "audio/webm")},
-        )
-        assert res_ok.status_code == 200
-        assert res_ok.json()["status"] == "ok"
-        assert res_ok.json()["audible"] is True
-        assert res_ok.json()["transcript"] == "I wake up early and brush my teeth"
-
-        # Verify quota exhaustion maps cleanly to quota_exceeded without fake text
-        class QuotaSttClient:
-            def __init__(self, *, api_key: str, http_options=None):
-                self.models = self
-
-            def generate_content(self, *, model: str, contents, config=None):
-                raise gemini_client.genai_errors.APIError(
-                    429,
-                    {"error": {"message": "RESOURCE_EXHAUSTED quota exceeded", "status": "RESOURCE_EXHAUSTED"}},
-                )
-
-        monkeypatch.setattr(gemini_client.genai, "Client", QuotaSttClient)
-        gemini_client.clear_gemini_runtime_state()
-        res_quota = client.post(
-            "/api/v1/student/modules/transcribe-audio",
-            headers=hdr,
-            files={"file": ("voice.webm", b"WEBM_QUOTA" + b"\x00" * 2048, "audio/webm")},
-        )
-        assert res_quota.status_code == 200
-        assert res_quota.json()["status"] == "quota_exceeded"
-        assert res_quota.json()["transcript"] == ""
 
         # Verify silent 16kHz PCM16 WAV returns silent_audio immediately
         import io as _io
@@ -321,8 +227,6 @@ def test_audio_transcription_fallback_endpoint(monkeypatch) -> None:
             def FinalResult(self):
                 return '{"text": "i go to school every morning"}'
 
-        monkeypatch.setenv("GEMINI_API_KEY", "")
-        get_settings.cache_clear()
         monkeypatch.setattr(mrs, "_ensure_vosk_model", lambda: FakeVoskModel())
         import vosk as _vosk
 
@@ -343,6 +247,5 @@ def test_audio_transcription_fallback_endpoint(monkeypatch) -> None:
         assert res_warm.status_code == 200
         assert res_warm.json()["ready"] is True
     finally:
-        monkeypatch.setenv("GEMINI_API_KEY", "")
         get_settings.cache_clear()
         _cleanup()

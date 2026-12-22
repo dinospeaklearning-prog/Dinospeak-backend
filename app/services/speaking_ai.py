@@ -7,7 +7,6 @@ import re
 from pydantic import BaseModel, Field
 
 from app.core.config import Settings
-from app.services.gemini_client import call_gemini_generate_content, parse_gemini_json
 
 logger = logging.getLogger("dinospeak.speaking_ai")
 
@@ -301,47 +300,13 @@ def evaluate_pronunciation_with_ai(
     settings: Settings | None = None,
     language: str = "en",
 ) -> tuple[dict, str]:
-    """Score pronunciation objectively, then optionally enrich coaching tip with Free-Tier Gemini."""
+    """Score pronunciation objectively using DinoSpeak's local phonetic analyzer (zero external API calls)."""
     base = evaluate_pronunciation(target_text, spoken_text)
-    if not settings or not settings.GEMINI_API_KEY or not _normalize_words(spoken_text):
-        return base, "dinospeak-speaking-v1"
-
-    lang_hint = (
-        "Provide 1 encouraging English sentence plus a short Tamil (தமிழ்) pronunciation tip."
-        if language == "ta"
-        else "Provide 1-2 short, encouraging English pronunciation coaching sentences."
-    )
-    prompt = (
-        f"You are Leo, an encouraging English pronunciation coach for a Class {class_level} student.\n"
-        f"{lang_hint}\n"
-        "Never ask for or repeat personal details.\n"
-        f"Target sentence: {target_text}\n"
-        f"Spoken words matched: {len(base['matched_words'])}, "
-        f"Words to practice: {', '.join(base['words_to_practice'][:5]) or 'none'}, "
-        f"Score: {base['accuracy_score']}%.\n"
-        'Return JSON: {"feedback": "<short coaching tip>"}'
-    )
-    result = call_gemini_generate_content(
-        api_key=settings.GEMINI_API_KEY,
-        model=settings.GEMINI_MODEL,
-        max_rpm=settings.GEMINI_MAX_RPM,
-        payload={
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {
-                "responseMimeType": "application/json",
-                "temperature": 0.35,
-            },
-        },
-        timeout=15.0,
-    )
-    if result.ok and result.text:
-        try:
-            parsed = parse_gemini_json(result.text)
-            if isinstance(parsed, dict) and isinstance(parsed.get("feedback"), str) and parsed["feedback"].strip():
-                base["feedback"] = parsed["feedback"].strip()[:400]
-                return base, f"gemini:{result.model_used or settings.GEMINI_MODEL}"
-        except Exception as exc:
-            logger.warning("Gemini pronunciation tip parse error (%s)", exc.__class__.__name__)
+    if language == "ta" and base.get("feedback"):
+        if base.get("words_to_practice"):
+            base["feedback"] = f"{base['feedback']} (பயிற்சி சொற்கள்: {', '.join(base['words_to_practice'][:4])})"
+        else:
+            base["feedback"] = f"{base['feedback']} மிக அருமையான உச்சரிப்பு!"
     return base, "dinospeak-speaking-v1"
 
 
@@ -443,10 +408,24 @@ def _build_local_conversation_turn(
 
     follow_up = scenario.follow_up_prompts[turn_index % len(scenario.follow_up_prompts)]
     vocab_hint = f" (New word idea: '{scenario.helpful_keywords[turn_index % len(scenario.helpful_keywords)]}')"
-    if class_level <= 4:
-        dino_reply = f"Great sentence, friend! {follow_up}{vocab_hint}"
+
+    # Branching rule-based conversational reaction matched to student message intent
+    if re.search(r"\b(hi|hello|hey|good morning|good afternoon|good evening)\b", lower):
+        reaction = "Hello there! I am so happy to chat with you today!"
+    elif "?" in cleaned or re.search(r"\b(what|why|how|where|when|who|can you)\b", lower):
+        reaction = "That is a thoughtful question! Thinking curiously helps your English grow fast."
+    elif re.search(r"\b(school|class|teacher|friend|homework|book|study|exam)\b", lower):
+        reaction = "School stories are awesome! Sharing what you learn makes your English stronger."
+    elif re.search(r"\b(like|love|enjoy|favorite|favourite|hobby|play|draw|cricket|music)\b", lower):
+        reaction = "Ooh, that sounds fun! Talking about what you enjoy makes conversation lively."
+    elif re.search(r"\b(family|mom|mother|dad|father|sister|brother|home)\b", lower):
+        reaction = "How lovely to hear about your family and home!"
+    elif class_level <= 4:
+        reaction = "Great sentence, friend!"
     else:
-        dino_reply = f"Well expressed! {follow_up}{vocab_hint}"
+        reaction = "Well expressed!"
+
+    dino_reply = f"{reaction} {follow_up}{vocab_hint}"
 
     return ConversationTurnAI(
         dino_reply=dino_reply,
@@ -462,61 +441,16 @@ def generate_conversation_turn(
     turn_index: int,
     class_level: int,
     recent_history: list[dict[str, str]],
-    settings: Settings,
+    settings: Settings | None = None,
     language: str = "en",
 ) -> tuple[ConversationTurnAI, str]:
-    """Generate Dino's conversational reply using Gemini if configured, else built-in tutor."""
-    if settings.GEMINI_API_KEY:
-        history_text = "\n".join(
-            f"{m['role']}: {m['text']}" for m in recent_history[-6:]
-        )
-        lang_instruction = (
-            "Write `dino_reply` in simple English and include a helpful Tamil (தமிழ்) explanation in `gentle_tip`."
-            if language == "ta"
-            else "Keep your reply and gentle tip in warm, simple English."
-        )
-        prompt = (
-            f"You are DinoSpeak's AI English Tutor helping a Class {class_level} student.\n"
-            f"Scenario: {scenario.title} ({scenario.description}).\n"
-            f"{lang_instruction}\n"
-            "Do not request or include any student personal information.\n"
-            "Provide:\n"
-            "- Grammar correction if there is any tense, agreement, or punctuation mistake\n"
-            "- One clear vocabulary explanation or better word choice\n"
-            "- A model improved sentence example plus 1 engaging follow-up question tailored to Class 1-12.\n"
-            "Return JSON with keys:\n"
-            '- "dino_reply": warm tutor answer + follow-up question\n'
-            '- "gentle_tip": Grammar correction + Vocabulary explanation + Sentence formation tip\n'
-            '- "clarity_score": integer 0-100 rating grammar and sentence completeness\n\n'
-            f"Recent chat:\n{history_text}\nStudent just said: {student_message}"
-        )
-        result = call_gemini_generate_content(
-            api_key=settings.GEMINI_API_KEY,
-            model=settings.GEMINI_MODEL,
-            max_rpm=settings.GEMINI_MAX_RPM,
-            payload={
-                "contents": [{"parts": [{"text": prompt}]}],
-                "generationConfig": {
-                    "responseMimeType": "application/json",
-                    "temperature": 0.4,
-                },
-            },
-            timeout=20.0,
-        )
-        if result.ok and result.text:
-            try:
-                parsed = ConversationTurnAI.model_validate(parse_gemini_json(result.text))
-                resolved_model = result.model_used or settings.GEMINI_MODEL
-                return parsed, f"gemini:{resolved_model}"
-            except Exception as exc:
-                logger.warning("Gemini conversation payload error (%s)", exc.__class__.__name__)
-        elif result.error_code != "missing_key":
-            logger.warning("Gemini conversation fallback (%s)", result.error_code)
-
+    """Generate Dino's conversational reply using predefined branching & rule-based English responses."""
     local_turn = _build_local_conversation_turn(
         scenario=scenario,
         student_message=student_message,
         turn_index=turn_index,
         class_level=class_level,
     )
+    if language == "ta":
+        local_turn.gentle_tip = f"{local_turn.gentle_tip} • தினமும் சிறிய ஆங்கில வாக்கியங்களைப் பேசிப் பழகுங்கள்!"
     return local_turn, "dinospeak-conversation-v1"
