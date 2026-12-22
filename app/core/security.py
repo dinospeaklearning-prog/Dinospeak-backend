@@ -11,12 +11,13 @@ from uuid import uuid4
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.db.session import SessionLocal, get_db
 from app.models.admin import AdminAccount, AdminSession, SystemRuntimeSecret
+from app.models.teacher import TeacherAccount, TeacherSession
 
 bearer_scheme = HTTPBearer(auto_error=False)
 _REVOKED_LOCK = threading.Lock()
@@ -440,5 +441,140 @@ def require_student(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Valid student access token required.",
+        )
+    return payload
+
+
+def verify_teacher_credentials(
+    db: Session, identifier: str, password: str
+) -> TeacherAccount | None:
+    """Validate teacher login strictly against active TeacherAccount rows by email or username."""
+    cleaned = " ".join((identifier or "").strip().split()).lower()
+    if not cleaned or not password:
+        return None
+    teacher = db.execute(
+        select(TeacherAccount).where(
+            or_(
+                func.lower(TeacherAccount.email) == cleaned,
+                func.lower(TeacherAccount.username) == cleaned,
+            )
+        )
+    ).scalar_one_or_none()
+    if teacher is None or not teacher.is_active:
+        return None
+    if not verify_password_hash(password, teacher.password_hash):
+        return None
+    return teacher
+
+
+def create_teacher_session_token(
+    db: Session,
+    teacher: TeacherAccount,
+    settings: Settings,
+    *,
+    remember_me: bool = False,
+) -> tuple[str, int]:
+    """Create a revocable PostgreSQL-backed bearer token scoped exclusively to role='teacher'."""
+    ttl_minutes = 60 * 24 * 14 if remember_me else settings.ACCESS_TOKEN_EXPIRE_MINUTES
+    token, expires_in, jti, expires_at = _sign_payload_with_meta(
+        {
+            "sub": teacher.username,
+            "role": "teacher",
+            "teacher_id": teacher.id,
+        },
+        settings,
+        expires_minutes=ttl_minutes,
+    )
+    now = datetime.now(timezone.utc)
+    teacher.last_login_at = now
+    db.add(
+        TeacherSession(
+            teacher_id=teacher.id,
+            jti=jti,
+            remember_me=bool(remember_me),
+            is_revoked=False,
+            expires_at=expires_at,
+        )
+    )
+    db.commit()
+    return token, expires_in
+
+
+def revoke_teacher_session(db: Session, jti: str | None) -> None:
+    """Revoke an active teacher session immediately in PostgreSQL and memory."""
+    if not jti:
+        return
+    revoke_token(jti)
+    now = datetime.now(timezone.utc)
+    db.execute(
+        update(TeacherSession)
+        .where(TeacherSession.jti == jti, TeacherSession.is_revoked.is_(False))
+        .values(is_revoked=True, revoked_at=now)
+    )
+    db.commit()
+
+
+def require_teacher(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    """FastAPI dependency enforcing an active TeacherAccount and unrevoked TeacherSession."""
+    if credentials is None or credentials.scheme.lower() != "bearer":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Teacher authentication required.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    payload = decode_verified_token(credentials.credentials, settings)
+    if payload.get("role") != "teacher":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Teacher Portal privileges required.",
+        )
+    teacher_id = payload.get("teacher_id")
+    jti = payload.get("jti")
+    if not isinstance(teacher_id, int) or not isinstance(jti, str) or not jti:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid teacher session token.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    teacher = db.execute(
+        select(TeacherAccount).where(
+            TeacherAccount.id == teacher_id,
+            TeacherAccount.is_active.is_(True),
+        )
+    ).scalar_one_or_none()
+    if teacher is None or teacher.username != payload.get("sub"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Teacher account is inactive or no longer valid.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    session_row = db.execute(
+        select(TeacherSession).where(
+            TeacherSession.teacher_id == teacher.id,
+            TeacherSession.jti == jti,
+            TeacherSession.is_revoked.is_(False),
+        )
+    ).scalar_one_or_none()
+    if session_row is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Teacher session has been signed out or revoked. Please sign in again.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    expires_at = session_row.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if datetime.now(timezone.utc) >= expires_at:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Teacher session has expired. Please sign in again.",
+            headers={"WWW-Authenticate": "Bearer"},
         )
     return payload

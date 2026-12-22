@@ -52,6 +52,11 @@ from app.models.study import (
     StudyMaterialBlob,
     Subject,
 )
+from app.models.teacher import (
+    TeacherAccount,
+    TeacherClassAssignment,
+    TeacherSession,
+)
 
 __all__ = [
     "AdminAccount",
@@ -102,4 +107,7 @@ __all__ = [
     "FunStudentRhymeProgress",
     "FunStudentLessonProgress",
     "FunMediaBlob",
+    "TeacherAccount",
+    "TeacherSession",
+    "TeacherClassAssignment",
 ]

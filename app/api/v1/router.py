@@ -19,6 +19,7 @@ from app.api.v1.student_modules import router as student_modules_router
 from app.api.v1.student_notes import router as student_notes_router
 from app.api.v1.student_speaking import router as student_speaking_router
 from app.api.v1.students import router as students_router
+from app.api.v1.teacher import router as teacher_router
 
 api_v1_router = APIRouter()
 api_v1_router.include_router(health_router)
@@ -40,3 +41,4 @@ api_v1_router.include_router(academy_admin_router)
 api_v1_router.include_router(academy_student_router)
 api_v1_router.include_router(student_games_router)
 api_v1_router.include_router(student_modules_router)
+api_v1_router.include_router(teacher_router)
