@@ -39,15 +39,31 @@ router = APIRouter(prefix="/teacher", tags=["teacher"])
 
 def _teacher_to_profile(teacher: TeacherAccount) -> TeacherProfileOut:
     lang = "ta" if teacher.preferred_language == "ta" else "en"
+    eligible = sorted(
+        {int(c) for c in (teacher.eligible_classes_json or []) if 1 <= int(c) <= 12}
+    )
+    cls_label = (
+        f"Class {', '.join(str(c) for c in eligible)}"
+        if eligible
+        else (teacher.assigned_classes_label or "")
+    )
+    photo_url = (
+        f"/admin/teachers/media/{teacher.photo_filename}"
+        if teacher.photo_filename
+        else None
+    )
     return TeacherProfileOut(
         id=teacher.id,
+        teacher_code=f"TEA{teacher.id:03d}",
         username=teacher.username,
         email=teacher.email,
         full_name=teacher.full_name,
         subject_specialty=teacher.subject_specialty or "",
-        assigned_classes_label=teacher.assigned_classes_label or "",
+        eligible_classes=eligible,
+        assigned_classes_label=cls_label,
         board_preference=teacher.board_preference or "",
         phone_number=teacher.phone_number,
+        photo_url=photo_url,
         bio=teacher.bio or "",
         preferred_language=lang,  # type: ignore[arg-type]
         is_active=teacher.is_active,

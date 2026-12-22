@@ -1,9 +1,9 @@
-"""Pydantic schemas for DinoSpeak Teacher Portal (Step 1 Foundation)."""
+"""Pydantic schemas for DinoSpeak Teacher Portal & Admin Teacher Management."""
 
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class TeacherLoginRequest(BaseModel):
@@ -32,13 +32,16 @@ class TeacherForgotPasswordResponse(BaseModel):
 
 class TeacherProfileOut(BaseModel):
     id: int
+    teacher_code: str = ""
     username: str
     email: str
     full_name: str
     subject_specialty: str
+    eligible_classes: list[int] = Field(default_factory=list)
     assigned_classes_label: str
     board_preference: str
     phone_number: str | None = None
+    photo_url: str | None = None
     bio: str = ""
     preferred_language: Literal["en", "ta"] = "en"
     is_active: bool = True
@@ -105,3 +108,177 @@ class TeacherDashboardOut(BaseModel):
 class TeacherClassesListOut(BaseModel):
     assigned_classes: list[TeacherAssignedClassOut] = Field(default_factory=list)
     completed_classes: list[TeacherAssignedClassOut] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Step 2: Admin Teacher Management Schemas
+# ---------------------------------------------------------------------------
+
+def _validate_strong_password(pw: str) -> str:
+    if len(pw) < 8:
+        raise ValueError("Password must be at least 8 characters long.")
+    if not any(ch.isalpha() for ch in pw) or not any(ch.isdigit() for ch in pw):
+        raise ValueError("Password must include both letters and numbers.")
+    return pw
+
+
+class AdminTeacherCreateRequest(BaseModel):
+    full_name: str = Field(..., min_length=2, max_length=140)
+    email: str = Field(..., min_length=5, max_length=255)
+    username: str = Field(..., min_length=3, max_length=64)
+    phone_number: str = Field(..., min_length=7, max_length=24)
+    password: str = Field(..., min_length=8, max_length=200)
+    confirm_password: str = Field(..., min_length=8, max_length=200)
+    subject_specialty: str = Field(..., min_length=2, max_length=120)
+    eligible_classes: list[int] = Field(..., min_length=1, max_length=12)
+    board_preference: str = Field(..., min_length=2, max_length=80)
+    preferred_language: Literal["en", "ta"] = "en"
+    is_active: bool = True
+    bio: str = Field(default="", max_length=500)
+
+    @field_validator("email")
+    @classmethod
+    def _clean_email(cls, val: str) -> str:
+        clean = val.strip().lower()
+        if "@" not in clean or "." not in clean.split("@", 1)[-1]:
+            raise ValueError("Enter a valid email address.")
+        return clean
+
+    @field_validator("username")
+    @classmethod
+    def _clean_username(cls, val: str) -> str:
+        clean = val.strip().lower()
+        if any(c.isspace() for c in clean):
+            raise ValueError("Username cannot contain spaces.")
+        return clean
+
+    @field_validator("eligible_classes")
+    @classmethod
+    def _clean_classes(cls, vals: list[int]) -> list[int]:
+        dedup = sorted({int(v) for v in vals if 1 <= int(v) <= 12})
+        if not dedup:
+            raise ValueError("Select at least one eligible class (Class 1–12).")
+        return dedup
+
+    @model_validator(mode="after")
+    def _check_passwords(self) -> "AdminTeacherCreateRequest":
+        _validate_strong_password(self.password)
+        if self.password != self.confirm_password:
+            raise ValueError("Temporary password and confirm password do not match.")
+        return self
+
+
+class AdminTeacherUpdateRequest(BaseModel):
+    full_name: str | None = Field(default=None, min_length=2, max_length=140)
+    email: str | None = Field(default=None, min_length=5, max_length=255)
+    username: str | None = Field(default=None, min_length=3, max_length=64)
+    phone_number: str | None = Field(default=None, min_length=7, max_length=24)
+    subject_specialty: str | None = Field(default=None, min_length=2, max_length=120)
+    eligible_classes: list[int] | None = Field(default=None, min_length=1, max_length=12)
+    board_preference: str | None = Field(default=None, min_length=2, max_length=80)
+    preferred_language: Literal["en", "ta"] | None = None
+    is_active: bool | None = None
+    bio: str | None = Field(default=None, max_length=500)
+
+    @field_validator("email")
+    @classmethod
+    def _clean_opt_email(cls, val: str | None) -> str | None:
+        if val is None:
+            return None
+        clean = val.strip().lower()
+        if "@" not in clean or "." not in clean.split("@", 1)[-1]:
+            raise ValueError("Enter a valid email address.")
+        return clean
+
+    @field_validator("username")
+    @classmethod
+    def _clean_opt_user(cls, val: str | None) -> str | None:
+        if val is None:
+            return None
+        clean = val.strip().lower()
+        if any(c.isspace() for c in clean):
+            raise ValueError("Username cannot contain spaces.")
+        return clean
+
+    @field_validator("eligible_classes")
+    @classmethod
+    def _clean_opt_classes(cls, vals: list[int] | None) -> list[int] | None:
+        if vals is None:
+            return None
+        dedup = sorted({int(v) for v in vals if 1 <= int(v) <= 12})
+        if not dedup:
+            raise ValueError("Select at least one eligible class (Class 1–12).")
+        return dedup
+
+
+class AdminTeacherToggleStatusRequest(BaseModel):
+    is_active: bool
+
+
+class AdminTeacherResetPasswordRequest(BaseModel):
+    new_password: str = Field(..., min_length=8, max_length=200)
+    confirm_password: str = Field(..., min_length=8, max_length=200)
+
+    @model_validator(mode="after")
+    def _check_pw(self) -> "AdminTeacherResetPasswordRequest":
+        _validate_strong_password(self.new_password)
+        if self.new_password != self.confirm_password:
+            raise ValueError("New password and confirm password do not match.")
+        return self
+
+
+class AdminTeacherSummaryOut(BaseModel):
+    id: int
+    teacher_code: str
+    username: str
+    email: str
+    full_name: str
+    subject_specialty: str
+    eligible_classes: list[int] = Field(default_factory=list)
+    eligible_classes_label: str
+    board_preference: str
+    phone_number: str | None = None
+    photo_url: str | None = None
+    preferred_language: Literal["en", "ta"] = "en"
+    is_active: bool
+    must_change_password: bool
+    created_at: datetime
+    last_login_at: datetime | None = None
+
+
+class AdminTeachersListOut(BaseModel):
+    total_teachers: int
+    active_teachers: int
+    inactive_teachers: int
+    total_subjects: int
+    filtered_count: int
+    page: int
+    page_size: int
+    total_pages: int
+    available_subjects: list[str] = Field(default_factory=list)
+    available_boards: list[str] = Field(default_factory=list)
+    items: list[AdminTeacherSummaryOut] = Field(default_factory=list)
+
+
+class AdminTeacherAuditItem(BaseModel):
+    id: int
+    action: str
+    admin_username: str
+    detail: str
+    created_at: datetime
+
+
+class AdminTeacherProfileStatsOut(BaseModel):
+    assigned_classes_count: int = 0
+    total_students_count: int = 0
+    attendance_avg_percent: int | None = None
+    classes_conducted_count: int = 0
+    quizzes_created_count: int = 0
+
+
+class AdminTeacherDetailOut(BaseModel):
+    teacher: AdminTeacherSummaryOut
+    bio: str = ""
+    stats: AdminTeacherProfileStatsOut
+    assigned_classes: list[TeacherAssignedClassOut] = Field(default_factory=list)
+    recent_activity: list[AdminTeacherAuditItem] = Field(default_factory=list)

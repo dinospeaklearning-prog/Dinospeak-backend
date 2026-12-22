@@ -1,24 +1,29 @@
-"""SQLAlchemy ORM models for the separate DinoSpeak Teacher Portal (Step 1 Foundation)."""
+"""SQLAlchemy ORM models for the DinoSpeak Teacher Portal & Admin Teacher Management."""
 
 from datetime import datetime
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     DateTime,
     ForeignKey,
     Integer,
+    LargeBinary,
     String,
     UniqueConstraint,
     func,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
 
+_JSON_LIST_TYPE = JSON().with_variant(JSONB, "postgresql")
+
 
 class TeacherAccount(Base):
-    """Authorized DinoSpeak teacher account (created and assigned by Admin in Step 2)."""
+    """Authorized DinoSpeak teacher account created and managed by Admin."""
 
     __tablename__ = "teacher_accounts"
 
@@ -34,6 +39,9 @@ class TeacherAccount(Base):
     subject_specialty: Mapped[str] = mapped_column(
         String(120), nullable=False, server_default=""
     )
+    eligible_classes_json: Mapped[list[int]] = mapped_column(
+        _JSON_LIST_TYPE, nullable=False, server_default="[]", default=list
+    )
     assigned_classes_label: Mapped[str] = mapped_column(
         String(140), nullable=False, server_default=""
     )
@@ -41,6 +49,7 @@ class TeacherAccount(Base):
         String(80), nullable=False, server_default=""
     )
     phone_number: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    photo_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
     bio: Mapped[str] = mapped_column(String(500), nullable=False, server_default="")
     preferred_language: Mapped[str] = mapped_column(
         String(8), nullable=False, server_default="en"
@@ -105,7 +114,7 @@ class TeacherSession(Base):
 
 
 class TeacherClassAssignment(Base):
-    """Admin-managed link mapping authorized teachers to Academy classes (populated in Step 2)."""
+    """Admin-managed link mapping authorized teachers to Academy classes (populated in Step 4)."""
 
     __tablename__ = "teacher_class_assignments"
     __table_args__ = (
@@ -127,5 +136,50 @@ class TeacherClassAssignment(Base):
         String(40), nullable=False, server_default="primary"
     )
     assigned_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class TeacherPhotoBlob(Base):
+    """PostgreSQL-backed profile image storage for serverless durability across Vercel."""
+
+    __tablename__ = "teacher_photo_blobs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    teacher_id: Mapped[int] = mapped_column(
+        ForeignKey("teacher_accounts.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+        index=True,
+    )
+    filename: Mapped[str] = mapped_column(
+        String(255), nullable=False, unique=True, index=True
+    )
+    content_type: Mapped[str] = mapped_column(String(80), nullable=False)
+    file_size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class TeacherAuditLog(Base):
+    """Administrative audit trail for teacher account creation, edits, status toggles, and password resets."""
+
+    __tablename__ = "teacher_audit_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    teacher_id: Mapped[int] = mapped_column(
+        ForeignKey("teacher_accounts.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    admin_username: Mapped[str] = mapped_column(String(80), nullable=False)
+    action: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    detail: Mapped[str] = mapped_column(String(400), nullable=False, server_default="")
+    created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

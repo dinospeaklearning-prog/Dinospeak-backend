@@ -54,7 +54,9 @@ from app.models.study import (
 )
 from app.models.teacher import (
     TeacherAccount,
+    TeacherAuditLog,
     TeacherClassAssignment,
+    TeacherPhotoBlob,
     TeacherSession,
 )
 
@@ -110,4 +112,6 @@ __all__ = [
     "TeacherAccount",
     "TeacherSession",
     "TeacherClassAssignment",
+    "TeacherPhotoBlob",
+    "TeacherAuditLog",
 ]
