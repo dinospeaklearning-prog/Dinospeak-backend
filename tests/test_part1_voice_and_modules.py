@@ -277,6 +277,71 @@ def test_audio_transcription_fallback_endpoint(monkeypatch) -> None:
         assert res_quota.status_code == 200
         assert res_quota.json()["status"] == "quota_exceeded"
         assert res_quota.json()["transcript"] == ""
+
+        # Verify silent 16kHz PCM16 WAV returns silent_audio immediately
+        import io as _io
+        import wave as _wave
+
+        wav_buf = _io.BytesIO()
+        with _wave.open(wav_buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes(b"\x00\x00" * 8000)
+        res_wav_silent = client.post(
+            "/api/v1/student/modules/transcribe-audio",
+            headers=hdr,
+            files={"file": ("silent.wav", wav_buf.getvalue(), "audio/wav")},
+        )
+        assert res_wav_silent.status_code == 200
+        assert res_wav_silent.json()["status"] == "silent"
+        assert res_wav_silent.json()["error_code"] == "silent_audio"
+        assert res_wav_silent.json()["transcript"] == ""
+
+        # Verify keyless Vosk fallback runs when GEMINI_API_KEY is empty and audio is audible WAV
+        from app.services import module_rounds_service as mrs
+
+        tone_buf = _io.BytesIO()
+        with _wave.open(tone_buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes((b"\x00\x10" * 4000))
+
+        class FakeVoskModel:
+            pass
+
+        class FakeKaldiRecognizer:
+            def __init__(self, model, rate):
+                self.rate = rate
+
+            def AcceptWaveform(self, chunk):
+                return True
+
+            def FinalResult(self):
+                return '{"text": "i go to school every morning"}'
+
+        monkeypatch.setenv("GEMINI_API_KEY", "")
+        get_settings.cache_clear()
+        monkeypatch.setattr(mrs, "_ensure_vosk_model", lambda: FakeVoskModel())
+        import vosk as _vosk
+
+        monkeypatch.setattr(_vosk, "KaldiRecognizer", FakeKaldiRecognizer)
+        res_vosk = client.post(
+            "/api/v1/student/modules/transcribe-audio",
+            headers=hdr,
+            files={"file": ("voice.wav", tone_buf.getvalue(), "audio/wav")},
+        )
+        assert res_vosk.status_code == 200
+        assert res_vosk.json()["status"] == "ok"
+        assert res_vosk.json()["transcript"] == "i go to school every morning"
+        assert res_vosk.json()["engine_source"].startswith("vosk-stt:")
+
+        # Verify warmup endpoint requires student auth and responds cleanly
+        assert client.get("/api/v1/student/modules/stt-warmup").status_code == 401
+        res_warm = client.get("/api/v1/student/modules/stt-warmup", headers=hdr)
+        assert res_warm.status_code == 200
+        assert res_warm.json()["ready"] is True
     finally:
         monkeypatch.setenv("GEMINI_API_KEY", "")
         get_settings.cache_clear()

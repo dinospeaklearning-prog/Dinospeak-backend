@@ -30,6 +30,7 @@ from app.services.module_rounds_service import (
     list_student_rounds_for_module,
     run_module_ai_coach,
     transcribe_student_audio_bytes,
+    warmup_student_stt_engine,
 )
 
 router = APIRouter(prefix="/student/modules", tags=["student-modules"])
@@ -50,6 +51,15 @@ def _validate_module_key(module_key: str) -> str:
             detail=f"Unknown learning module '{module_key}'.",
         )
     return module_key
+
+
+@router.get("/stt-warmup")
+def warmup_student_stt(
+    _: dict[str, Any] = Depends(require_student),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    """Pre-warms the free speech recognition engine in memory//tmp while student speaks."""
+    return warmup_student_stt_engine(settings)
 
 
 @router.post("/transcribe-audio", response_model=AudioTranscribeResponse)

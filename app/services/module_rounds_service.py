@@ -1,7 +1,11 @@
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
+import json
 import logging
+import os
+from pathlib import Path
 import re
+import threading
 from typing import Any
 
 from sqlalchemy import func, select
@@ -827,6 +831,195 @@ def _evaluate_pronunciation_word_locally(
     )
 
 
+_VOSK_LOCK = __import__("threading").Lock()
+_VOSK_MODEL: Any = None
+_SILENT_PCM = b"__SILENT__"
+_VOSK_MODEL_NAME = "vosk-model-small-en-us-0.15"
+_VOSK_MODEL_URLS = (
+    "https://huggingface.co/rhasspy/vosk-models/resolve/main/en/vosk-model-small-en-us-0.15.zip",
+    "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip",
+)
+
+
+def _resolve_vosk_cache_dirs() -> list[Path]:
+    import os
+    import tempfile
+    from pathlib import Path
+
+    candidates: list[Path] = []
+    env_dir = (os.environ.get("DINOSPEAK_VOSK_MODEL_DIR") or "").strip()
+    if env_dir:
+        candidates.append(Path(env_dir))
+    tmp = Path(tempfile.gettempdir())
+    candidates.append(tmp / "dinospeak_vosk" / _VOSK_MODEL_NAME)
+    candidates.append(tmp / "vosk_test_cache" / _VOSK_MODEL_NAME)
+    return candidates
+
+
+def _ensure_vosk_model() -> Any:
+    global _VOSK_MODEL
+    if _VOSK_MODEL is not None:
+        return _VOSK_MODEL
+
+    with _VOSK_LOCK:
+        if _VOSK_MODEL is not None:
+            return _VOSK_MODEL
+
+        import shutil
+        import tempfile
+        import urllib.request
+        import zipfile
+        from pathlib import Path
+
+        try:
+            from vosk import Model, SetLogLevel
+
+            SetLogLevel(-1)
+        except Exception as exc:
+            logger.warning("Vosk package unavailable (%s)", exc.__class__.__name__)
+            return None
+
+        for candidate in _resolve_vosk_cache_dirs():
+            if (candidate / "am" / "final.mdl").is_file():
+                try:
+                    _VOSK_MODEL = Model(str(candidate))
+                    return _VOSK_MODEL
+                except Exception as exc:
+                    logger.warning("Failed loading cached Vosk model (%s): %s", candidate, exc)
+
+        base_dir = Path(tempfile.gettempdir()) / "dinospeak_vosk"
+        base_dir.mkdir(parents=True, exist_ok=True)
+        target_dir = base_dir / _VOSK_MODEL_NAME
+        zip_path = base_dir / f"{_VOSK_MODEL_NAME}.zip"
+        stage_dir = base_dir / "_extract"
+
+        for url in _VOSK_MODEL_URLS:
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "DinoSpeak/1.0"})
+                with urllib.request.urlopen(req, timeout=25) as resp, open(zip_path, "wb") as out:
+                    shutil.copyfileobj(resp, out, length=256 * 1024)
+
+                shutil.rmtree(stage_dir, ignore_errors=True)
+                stage_dir.mkdir(parents=True, exist_ok=True)
+                with zipfile.ZipFile(zip_path, "r") as zf:
+                    for member in zf.infolist():
+                        member_path = (stage_dir / member.filename).resolve()
+                        if str(member_path).startswith(str(stage_dir.resolve())):
+                            zf.extract(member, stage_dir)
+                try:
+                    zip_path.unlink(missing_ok=True)
+                except Exception:
+                    pass
+
+                extracted_root = stage_dir / _VOSK_MODEL_NAME
+                if (extracted_root / "am" / "final.mdl").is_file():
+                    shutil.rmtree(target_dir, ignore_errors=True)
+                    extracted_root.replace(target_dir)
+                    shutil.rmtree(stage_dir, ignore_errors=True)
+                    _VOSK_MODEL = Model(str(target_dir))
+                    logger.info("Initialized Vosk fallback model at %s", target_dir)
+                    return _VOSK_MODEL
+            except Exception as exc:
+                logger.warning("Vosk model fetch from %s failed (%s: %s)", url, exc.__class__.__name__, exc)
+        return None
+
+
+def warmup_student_stt_engine(settings: Settings) -> dict[str, Any]:
+    if settings.GEMINI_API_KEY:
+        return {"ready": True, "engine": f"gemini:{settings.GEMINI_MODEL}"}
+    model = _ensure_vosk_model()
+    return {"ready": model is not None, "engine": "vosk-en-us"}
+
+
+def _decode_pcm16_16khz_mono(audio_bytes: bytes, clean_mime: str) -> bytes | None:
+    import io as _io
+    import struct as _struct
+    import wave as _wave
+
+    pcm_bytes: bytes | None = None
+    if clean_mime == "audio/wav":
+        try:
+            with _wave.open(_io.BytesIO(audio_bytes), "rb") as wf:
+                if wf.getnchannels() == 1 and wf.getsampwidth() == 2 and wf.getframerate() == 16000:
+                    pcm_bytes = wf.readframes(min(wf.getnframes(), 16000 * 60))
+        except Exception:
+            pcm_bytes = None
+
+    if pcm_bytes is None and clean_mime in {"audio/wav", "audio/mpeg", "audio/flac", "audio/ogg"}:
+        try:
+            import miniaudio
+
+            decoded = miniaudio.decode(
+                audio_bytes,
+                nchannels=1,
+                sample_rate=16000,
+                output_format=miniaudio.SampleFormat.SIGNED16,
+            )
+            pcm_bytes = bytes(decoded.samples)
+        except Exception as exc:
+            logger.warning("Miniaudio decode failed for %s (%d bytes): %s", clean_mime, len(audio_bytes), exc)
+            pcm_bytes = None
+
+    if pcm_bytes is None:
+        return None
+
+    sample_count = len(pcm_bytes) // 2
+    if sample_count == 0:
+        return _SILENT_PCM
+    samples = _struct.unpack(f"<{sample_count}h", pcm_bytes[: sample_count * 2])
+    if max((abs(s) for s in samples), default=0) < 64:
+        return _SILENT_PCM
+    return pcm_bytes[: sample_count * 2]
+
+
+def _transcribe_with_vosk(audio_bytes: bytes, clean_mime: str) -> AudioTranscribeResponse | None:
+    pcm = _decode_pcm16_16khz_mono(audio_bytes, clean_mime)
+    if pcm == _SILENT_PCM:
+        return AudioTranscribeResponse(
+            transcript="",
+            audible=False,
+            status="silent",
+            error_code="silent_audio",
+            message="We couldn't hear any speech. Please speak clearly and try again!",
+            engine_source="dinospeak-stt-check",
+        )
+    if pcm is None:
+        return None
+
+    model = _ensure_vosk_model()
+    if model is None:
+        return None
+
+    try:
+        from vosk import KaldiRecognizer
+
+        rec = KaldiRecognizer(model, 16000)
+        for offset in range(0, len(pcm), 8000):
+            rec.AcceptWaveform(pcm[offset : offset + 8000])
+        parsed = json.loads(rec.FinalResult() or "{}")
+        txt = " ".join(str(parsed.get("text") or "").strip().split())
+        if not txt:
+            return AudioTranscribeResponse(
+                transcript="",
+                audible=False,
+                status="silent",
+                error_code="no_speech",
+                message="No clear speech heard. Speak a little louder near your microphone!",
+                engine_source="vosk-stt:small-en-us-0.15",
+            )
+        return AudioTranscribeResponse(
+            transcript=txt[:1200],
+            audible=True,
+            status="ok",
+            error_code="",
+            message="",
+            engine_source="vosk-stt:small-en-us-0.15",
+        )
+    except Exception as exc:
+        logger.warning("Vosk transcription error: %s", exc)
+        return None
+
+
 def transcribe_student_audio_bytes(
     *,
     audio_bytes: bytes,
@@ -834,7 +1027,8 @@ def transcribe_student_audio_bytes(
     settings: Settings,
 ) -> AudioTranscribeResponse:
     """
-    Free speech recognition fallback using in-memory audio only (never stored to disk or DB).
+    Free speech recognition using in-memory audio only (never stored to disk or DB).
+    Uses Gemini Free Tier when configured, and falls back seamlessly to open-source Apache-2.0 Vosk + Miniaudio.
     Strictly returns verbatim spoken English words or empty transcript; never guesses or fakes expected answers.
     """
     if not audio_bytes or len(audio_bytes) < 700:
@@ -845,20 +1039,6 @@ def transcribe_student_audio_bytes(
             error_code="empty_audio",
             message="We couldn't hear any speech. Please speak clearly and try again!",
             engine_source="dinospeak-stt-check",
-        )
-
-    if not settings.GEMINI_API_KEY:
-        logger.warning(
-            "Student STT fallback unavailable: GEMINI_API_KEY is missing in environment (%s).",
-            settings.ENVIRONMENT,
-        )
-        return AudioTranscribeResponse(
-            transcript="",
-            audible=True,
-            status="unavailable",
-            error_code="missing_api_key",
-            message="Couldn't check your voice right now. Let's try again!",
-            engine_source="dinospeak-stt-unconfigured",
         )
 
     import base64
@@ -892,108 +1072,118 @@ def transcribe_student_audio_bytes(
     elif clean_mime == "audio/mp3":
         clean_mime = "audio/mpeg"
 
-    if clean_mime == "audio/wav":
-        import io as _io
-        import struct as _struct
-        import wave as _wave
-
-        try:
-            with _wave.open(_io.BytesIO(audio_bytes), "rb") as wf:
-                if wf.getsampwidth() == 2:
-                    raw_frames = wf.readframes(min(wf.getnframes(), wf.getframerate() * 30))
-                    if raw_frames:
-                        sample_count = len(raw_frames) // 2
-                        samples = _struct.unpack(f"<{sample_count}h", raw_frames[: sample_count * 2])
-                        if max((abs(s) for s in samples), default=0) < 64:
-                            return AudioTranscribeResponse(
-                                transcript="",
-                                audible=False,
-                                status="silent",
-                                error_code="silent_audio",
-                                message="We couldn't hear any speech. Please speak clearly and try again!",
-                                engine_source="dinospeak-stt-check",
-                            )
-        except Exception:
-            pass
-
-    b64_audio = base64.b64encode(audio_bytes).decode("ascii")
-    prompt = (
-        "Listen carefully to this short student voice clip. "
-        "Transcribe VERBATIM only the actual English words spoken by the student. "
-        "Do NOT correct grammar, do NOT complete cut-off words, and do NOT guess expected answers. "
-        "If the clip contains only silence, breathing, background noise, or unintelligible sound, set audible=false and transcript=''. "
-        "NEVER output placeholder digits like '00', timestamps, or stage directions like '[silence]'. "
-        'Return strict JSON: {"transcript": "<verbatim words or empty>", "audible": true/false}'
-    )
-    res = call_gemini_generate_content(
-        api_key=settings.GEMINI_API_KEY,
-        model=settings.GEMINI_MODEL,
-        max_rpm=settings.GEMINI_MAX_RPM,
-        payload={
-            "contents": [
-                {
-                    "parts": [
-                        {"inline_data": {"mime_type": clean_mime, "data": b64_audio}},
-                        {"text": prompt},
-                    ]
-                }
-            ],
-            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.0, "maxOutputTokens": 256},
-        },
-        timeout=22.0,
-    )
-    if res.ok and res.text:
-        try:
-            parsed = parse_gemini_json(res.text)
-            if isinstance(parsed, dict):
-                txt = " ".join(str(parsed.get("transcript") or "").strip().split())
-                audible = bool(parsed.get("audible", bool(txt)))
-                if re.fullmatch(r"(\[[^\]]*\]|\([^\)]*\)|0+|[^\w]+)", txt, re.IGNORECASE):
-                    txt = ""
-                if not audible or not txt:
-                    return AudioTranscribeResponse(
-                        transcript="",
-                        audible=False,
-                        status="silent",
-                        error_code="no_speech",
-                        message="No clear speech heard. Speak a little louder near your microphone!",
-                        engine_source=f"gemini-stt:{res.model_used or settings.GEMINI_MODEL}",
-                    )
-                return AudioTranscribeResponse(
-                    transcript=txt[:1200],
-                    audible=True,
-                    status="ok",
-                    error_code="",
-                    message="",
-                    engine_source=f"gemini-stt:{res.model_used or settings.GEMINI_MODEL}",
-                )
-        except Exception as parse_exc:
-            logger.warning("Gemini STT JSON parse fallback (%s)", parse_exc.__class__.__name__)
-
-    if not res.ok:
-        logger.warning(
-            "Gemini STT call failed (error_code=%s status_code=%s mime=%s bytes=%d): %s",
-            res.error_code,
-            res.status_code,
-            clean_mime,
-            len(audio_bytes),
-            res.message,
-        )
-        if res.error_code == "quota_exceeded" or res.status_code == 429:
+    # Fast local PCM silence guard before touching any external model
+    if clean_mime in {"audio/wav", "audio/mpeg", "audio/flac"}:
+        pcm_probe = _decode_pcm16_16khz_mono(audio_bytes, clean_mime)
+        if pcm_probe == _SILENT_PCM:
             return AudioTranscribeResponse(
                 transcript="",
-                audible=True,
-                status="quota_exceeded",
-                error_code="quota_exceeded",
-                message="Voice helper is resting right now. Wait a moment and tap Retry!",
-                engine_source="dinospeak-stt-quota",
+                audible=False,
+                status="silent",
+                error_code="silent_audio",
+                message="We couldn't hear any speech. Please speak clearly and try again!",
+                engine_source="dinospeak-stt-check",
             )
+
+    last_res: Any = None
+    if settings.GEMINI_API_KEY:
+        b64_audio = base64.b64encode(audio_bytes).decode("ascii")
+        prompt = (
+            "Listen carefully to this short student voice clip. "
+            "Transcribe VERBATIM only the actual English words spoken by the student. "
+            "Do NOT correct grammar, do NOT complete cut-off words, and do NOT guess expected answers. "
+            "If the clip contains only silence, breathing, background noise, or unintelligible sound, set audible=false and transcript=''. "
+            "NEVER output placeholder digits like '00', timestamps, or stage directions like '[silence]'. "
+            'Return strict JSON: {"transcript": "<verbatim words or empty>", "audible": true/false}'
+        )
+        last_res = call_gemini_generate_content(
+            api_key=settings.GEMINI_API_KEY,
+            model=settings.GEMINI_MODEL,
+            max_rpm=settings.GEMINI_MAX_RPM,
+            payload={
+                "contents": [
+                    {
+                        "parts": [
+                            {"inline_data": {"mime_type": clean_mime, "data": b64_audio}},
+                            {"text": prompt},
+                        ]
+                    }
+                ],
+                "generationConfig": {"responseMimeType": "application/json", "temperature": 0.0, "maxOutputTokens": 256},
+            },
+            timeout=22.0,
+        )
+        if last_res.ok and last_res.text:
+            try:
+                parsed = parse_gemini_json(last_res.text)
+                if isinstance(parsed, dict):
+                    txt = " ".join(str(parsed.get("transcript") or "").strip().split())
+                    audible = bool(parsed.get("audible", bool(txt)))
+                    if re.fullmatch(r"(\[[^\]]*\]|\([^\)]*\)|0+|[^\w]+)", txt, re.IGNORECASE):
+                        txt = ""
+                    if not audible or not txt:
+                        return AudioTranscribeResponse(
+                            transcript="",
+                            audible=False,
+                            status="silent",
+                            error_code="no_speech",
+                            message="No clear speech heard. Speak a little louder near your microphone!",
+                            engine_source=f"gemini-stt:{last_res.model_used or settings.GEMINI_MODEL}",
+                        )
+                    return AudioTranscribeResponse(
+                        transcript=txt[:1200],
+                        audible=True,
+                        status="ok",
+                        error_code="",
+                        message="",
+                        engine_source=f"gemini-stt:{last_res.model_used or settings.GEMINI_MODEL}",
+                    )
+            except Exception as parse_exc:
+                logger.warning("Gemini STT JSON parse fallback (%s)", parse_exc.__class__.__name__)
+        else:
+            logger.warning(
+                "Gemini STT failed (error_code=%s status_code=%s mime=%s bytes=%d): %s",
+                last_res.error_code,
+                last_res.status_code,
+                clean_mime,
+                len(audio_bytes),
+                last_res.message,
+            )
+    else:
+        logger.info(
+            "GEMINI_API_KEY not configured in (%s); using keyless Vosk STT fallback.",
+            settings.ENVIRONMENT,
+        )
+
+    vosk_res = _transcribe_with_vosk(audio_bytes, clean_mime)
+    if vosk_res is not None:
+        return vosk_res
+
+    if last_res is None and not settings.GEMINI_API_KEY:
+        return AudioTranscribeResponse(
+            transcript="",
+            audible=True,
+            status="unavailable",
+            error_code="missing_api_key",
+            message="Couldn't check your voice right now. Let's try again!",
+            engine_source="dinospeak-stt-unconfigured",
+        )
+
+    if last_res is not None and (last_res.error_code == "quota_exceeded" or last_res.status_code == 429):
+        return AudioTranscribeResponse(
+            transcript="",
+            audible=True,
+            status="quota_exceeded",
+            error_code="quota_exceeded",
+            message="Voice helper is resting right now. Wait a moment and tap Retry!",
+            engine_source="dinospeak-stt-quota",
+        )
 
     return AudioTranscribeResponse(
         transcript="",
         audible=True,
         status="unavailable",
-        error_code=str(res.error_code or "stt_error"),
+        error_code=str(getattr(last_res, "error_code", "") or "stt_error"),
         message="Couldn't check your voice right now. Let's try again!",
         engine_source="dinospeak-stt-unavailable",
     )
