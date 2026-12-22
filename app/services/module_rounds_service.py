@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
+import logging
 import re
 from typing import Any
 
@@ -36,6 +37,7 @@ from app.services.module_rounds_catalog import (
 )
 
 NON_ALNUM_RE = re.compile(r"[^a-z0-9\s]")
+logger = logging.getLogger("dinospeak.stt")
 
 
 def class_band_for_level(class_level: int) -> str:
@@ -835,31 +837,84 @@ def transcribe_student_audio_bytes(
     Free speech recognition fallback using in-memory audio only (never stored to disk or DB).
     Strictly returns verbatim spoken English words or empty transcript; never guesses or fakes expected answers.
     """
-    if not audio_bytes or len(audio_bytes) < 900:
+    if not audio_bytes or len(audio_bytes) < 700:
         return AudioTranscribeResponse(
             transcript="",
             audible=False,
             status="silent",
-            message="Recording looks too short or silent. Please speak clearly and try again.",
+            error_code="empty_audio",
+            message="We couldn't hear any speech. Please speak clearly and try again!",
             engine_source="dinospeak-stt-check",
         )
 
     if not settings.GEMINI_API_KEY:
+        logger.warning(
+            "Student STT fallback unavailable: GEMINI_API_KEY is missing in environment (%s).",
+            settings.ENVIRONMENT,
+        )
         return AudioTranscribeResponse(
             transcript="",
             audible=True,
             status="unavailable",
-            message="Automatic fallback transcription is unavailable offline. Replay your voice or retry in a Chrome/Edge browser.",
-            engine_source="dinospeak-stt-offline",
+            error_code="missing_api_key",
+            message="Couldn't check your voice right now. Let's try again!",
+            engine_source="dinospeak-stt-unconfigured",
         )
 
     import base64
 
     clean_mime = (mime_type or "audio/webm").split(";")[0].strip().lower()
-    if clean_mime not in {"audio/webm", "audio/mp4", "audio/ogg", "audio/wav", "audio/mpeg", "audio/x-m4a", "video/webm"}:
+    supported_mimes = {
+        "audio/webm",
+        "audio/mp4",
+        "audio/aac",
+        "audio/ogg",
+        "audio/wav",
+        "audio/wave",
+        "audio/x-wav",
+        "audio/mpeg",
+        "audio/mp3",
+        "audio/x-m4a",
+        "audio/m4a",
+        "audio/flac",
+        "audio/3gpp",
+        "video/webm",
+        "video/mp4",
+    }
+    if clean_mime not in supported_mimes:
         clean_mime = "audio/webm"
     if clean_mime == "video/webm":
         clean_mime = "audio/webm"
+    elif clean_mime in {"audio/x-m4a", "audio/m4a", "video/mp4"}:
+        clean_mime = "audio/mp4"
+    elif clean_mime in {"audio/wave", "audio/x-wav"}:
+        clean_mime = "audio/wav"
+    elif clean_mime == "audio/mp3":
+        clean_mime = "audio/mpeg"
+
+    if clean_mime == "audio/wav":
+        import io as _io
+        import struct as _struct
+        import wave as _wave
+
+        try:
+            with _wave.open(_io.BytesIO(audio_bytes), "rb") as wf:
+                if wf.getsampwidth() == 2:
+                    raw_frames = wf.readframes(min(wf.getnframes(), wf.getframerate() * 30))
+                    if raw_frames:
+                        sample_count = len(raw_frames) // 2
+                        samples = _struct.unpack(f"<{sample_count}h", raw_frames[: sample_count * 2])
+                        if max((abs(s) for s in samples), default=0) < 64:
+                            return AudioTranscribeResponse(
+                                transcript="",
+                                audible=False,
+                                status="silent",
+                                error_code="silent_audio",
+                                message="We couldn't hear any speech. Please speak clearly and try again!",
+                                engine_source="dinospeak-stt-check",
+                            )
+        except Exception:
+            pass
 
     b64_audio = base64.b64encode(audio_bytes).decode("ascii")
     prompt = (
@@ -867,6 +922,7 @@ def transcribe_student_audio_bytes(
         "Transcribe VERBATIM only the actual English words spoken by the student. "
         "Do NOT correct grammar, do NOT complete cut-off words, and do NOT guess expected answers. "
         "If the clip contains only silence, breathing, background noise, or unintelligible sound, set audible=false and transcript=''. "
+        "NEVER output placeholder digits like '00', timestamps, or stage directions like '[silence]'. "
         'Return strict JSON: {"transcript": "<verbatim words or empty>", "audible": true/false}'
     )
     res = call_gemini_generate_content(
@@ -884,7 +940,7 @@ def transcribe_student_audio_bytes(
             ],
             "generationConfig": {"responseMimeType": "application/json", "temperature": 0.0, "maxOutputTokens": 256},
         },
-        timeout=18.0,
+        timeout=22.0,
     )
     if res.ok and res.text:
         try:
@@ -892,29 +948,53 @@ def transcribe_student_audio_bytes(
             if isinstance(parsed, dict):
                 txt = " ".join(str(parsed.get("transcript") or "").strip().split())
                 audible = bool(parsed.get("audible", bool(txt)))
+                if re.fullmatch(r"(\[[^\]]*\]|\([^\)]*\)|0+|[^\w]+)", txt, re.IGNORECASE):
+                    txt = ""
                 if not audible or not txt:
                     return AudioTranscribeResponse(
                         transcript="",
                         audible=False,
                         status="silent",
-                        message="No clear English speech was heard in the recording. Please try speaking closer to your microphone.",
+                        error_code="no_speech",
+                        message="No clear speech heard. Speak a little louder near your microphone!",
                         engine_source=f"gemini-stt:{res.model_used or settings.GEMINI_MODEL}",
                     )
                 return AudioTranscribeResponse(
                     transcript=txt[:1200],
                     audible=True,
                     status="ok",
+                    error_code="",
                     message="",
                     engine_source=f"gemini-stt:{res.model_used or settings.GEMINI_MODEL}",
                 )
-        except Exception:
-            pass
+        except Exception as parse_exc:
+            logger.warning("Gemini STT JSON parse fallback (%s)", parse_exc.__class__.__name__)
+
+    if not res.ok:
+        logger.warning(
+            "Gemini STT call failed (error_code=%s status_code=%s mime=%s bytes=%d): %s",
+            res.error_code,
+            res.status_code,
+            clean_mime,
+            len(audio_bytes),
+            res.message,
+        )
+        if res.error_code == "quota_exceeded" or res.status_code == 429:
+            return AudioTranscribeResponse(
+                transcript="",
+                audible=True,
+                status="quota_exceeded",
+                error_code="quota_exceeded",
+                message="Voice helper is resting right now. Wait a moment and tap Retry!",
+                engine_source="dinospeak-stt-quota",
+            )
 
     return AudioTranscribeResponse(
         transcript="",
         audible=True,
         status="unavailable",
-        message="Could not transcribe speech automatically right now. Listen to your recording or try again.",
+        error_code=str(res.error_code or "stt_error"),
+        message="Couldn't check your voice right now. Let's try again!",
         engine_source="dinospeak-stt-unavailable",
     )
 

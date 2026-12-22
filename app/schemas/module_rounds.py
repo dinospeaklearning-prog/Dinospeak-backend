@@ -144,7 +144,8 @@ class PronunciationWordEvaluateResponse(BaseModel):
 class AudioTranscribeResponse(BaseModel):
     transcript: str = ""
     audible: bool = False
-    status: Literal["ok", "silent", "unavailable"] = "unavailable"
+    status: Literal["ok", "silent", "quota_exceeded", "unavailable"] = "unavailable"
+    error_code: str = ""
     message: str = ""
     engine_source: str = "dinospeak-stt-fallback"
 
