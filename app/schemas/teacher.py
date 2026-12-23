@@ -156,9 +156,9 @@ class AdminTeacherCreateRequest(BaseModel):
     phone_number: str = Field(..., min_length=7, max_length=24)
     password: str = Field(..., min_length=8, max_length=200)
     confirm_password: str = Field(..., min_length=8, max_length=200)
-    subject_specialty: str = Field(..., min_length=2, max_length=120)
-    eligible_classes: list[int] = Field(..., min_length=1, max_length=12)
-    board_preference: str = Field(..., min_length=2, max_length=80)
+    subject_specialty: str = Field(default="", max_length=120)
+    eligible_classes: list[int] = Field(default_factory=list, max_length=12)
+    board_preference: str = Field(default="", max_length=80)
     preferred_language: Literal["en", "ta"] = "en"
     is_active: bool = True
     bio: str = Field(default="", max_length=500)
@@ -182,10 +182,7 @@ class AdminTeacherCreateRequest(BaseModel):
     @field_validator("eligible_classes")
     @classmethod
     def _clean_classes(cls, vals: list[int]) -> list[int]:
-        dedup = sorted({int(v) for v in vals if 1 <= int(v) <= 12})
-        if not dedup:
-            raise ValueError("Select at least one eligible class (Class 1–12).")
-        return dedup
+        return sorted({int(v) for v in vals if 1 <= int(v) <= 12})
 
     @model_validator(mode="after")
     def _check_passwords(self) -> "AdminTeacherCreateRequest":
@@ -200,9 +197,9 @@ class AdminTeacherUpdateRequest(BaseModel):
     email: str | None = Field(default=None, min_length=5, max_length=255)
     username: str | None = Field(default=None, min_length=3, max_length=64)
     phone_number: str | None = Field(default=None, min_length=7, max_length=24)
-    subject_specialty: str | None = Field(default=None, min_length=2, max_length=120)
-    eligible_classes: list[int] | None = Field(default=None, min_length=1, max_length=12)
-    board_preference: str | None = Field(default=None, min_length=2, max_length=80)
+    subject_specialty: str | None = Field(default=None, max_length=120)
+    eligible_classes: list[int] | None = Field(default=None, max_length=12)
+    board_preference: str | None = Field(default=None, max_length=80)
     preferred_language: Literal["en", "ta"] | None = None
     is_active: bool | None = None
     bio: str | None = Field(default=None, max_length=500)
@@ -232,10 +229,7 @@ class AdminTeacherUpdateRequest(BaseModel):
     def _clean_opt_classes(cls, vals: list[int] | None) -> list[int] | None:
         if vals is None:
             return None
-        dedup = sorted({int(v) for v in vals if 1 <= int(v) <= 12})
-        if not dedup:
-            raise ValueError("Select at least one eligible class (Class 1–12).")
-        return dedup
+        return sorted({int(v) for v in vals if 1 <= int(v) <= 12})
 
 
 class AdminTeacherToggleStatusRequest(BaseModel):

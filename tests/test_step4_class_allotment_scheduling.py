@@ -90,20 +90,17 @@ def test_step4_class_allotment_scheduling_and_teacher_sync() -> None:
             assert r1.status_code == 201
             t1_id = r1.json()["teacher"]["id"]
 
-            # Create Teacher 2 (Mathematics, Classes 6-7)
+            # Create Teacher 2 without fixed subject, eligible classes, or board restrictions
             r2 = client.post(
                 "/api/v1/admin/teachers",
                 headers=ahdr,
                 json={
-                    "full_name": "Step4 Second Educator",
+                    "full_name": "Step4 Flexible Educator",
                     "email": "step4.t2@dinospeak.test",
                     "username": T2_USER,
                     "phone_number": "9876542222",
                     "password": "Step4Pass123",
                     "confirm_password": "Step4Pass123",
-                    "subject_specialty": "Mathematics",
-                    "eligible_classes": [6, 7],
-                    "board_preference": "CBSE",
                     "preferred_language": "en",
                     "is_active": True,
                 },
@@ -186,52 +183,7 @@ def test_step4_class_allotment_scheduling_and_teacher_sync() -> None:
             cls2_id = c2.json()["scheduled_class"]["id"]
             assert c2.json()["scheduled_class"]["status"] == "draft"
 
-            # 3. Eligibility & Time Validation Checks
-            # Ineligible class level (Class 5 not in [8, 9, 10])
-            bad_lvl = client.post(
-                "/api/v1/admin/scheduling",
-                headers=ahdr,
-                json={
-                    "teacher_id": t1_id,
-                    "class_level": 5,
-                    "subject": "English",
-                    "board": "Tamil Nadu State Board",
-                    "language": "en",
-                    "chapter": f"{TEST_PREFIX} Bad",
-                    "topic": "Invalid Class",
-                    "description": "Should fail eligibility check.",
-                    "class_type": "live",
-                    "scheduled_date": tomorrow_str,
-                    "start_time": "12:00",
-                    "end_time": "12:45",
-                    "max_participants": 30,
-                    "publish": True,
-                },
-            )
-            assert bad_lvl.status_code == 422
-
-            # Mismatched subject
-            bad_subj = client.post(
-                "/api/v1/admin/scheduling",
-                headers=ahdr,
-                json={
-                    "teacher_id": t1_id,
-                    "class_level": 8,
-                    "subject": "Mathematics",
-                    "board": "Tamil Nadu State Board",
-                    "language": "en",
-                    "chapter": f"{TEST_PREFIX} BadSubj",
-                    "topic": "Wrong Subject",
-                    "description": "Should fail subject check.",
-                    "class_type": "live",
-                    "scheduled_date": tomorrow_str,
-                    "start_time": "12:00",
-                    "end_time": "12:45",
-                    "max_participants": 30,
-                    "publish": True,
-                },
-            )
-            assert bad_subj.status_code == 422
+            # 3. Time Validation Checks (End before Start)
 
             # Invalid end <= start
             bad_time = client.post(
@@ -447,6 +399,38 @@ def test_step4_class_allotment_scheduling_and_teacher_sync() -> None:
                 ).status_code
                 == 400
             )
+            # 11. Flexible Allotment across Classes 5/10/8, Subjects & Boards without editing teacher account
+            flex_specs = [
+                (5, "English", "Tamil Nadu State Board", today_str, "10:00", "10:45"),
+                (10, "Mathematics", "CBSE", tomorrow_str, "10:00", "10:45"),
+                (8, "Science", "ICSE", tomorrow_str, "12:00", "12:45"),
+            ]
+            for lv, subj, brd, dt, st_tm, en_tm in flex_specs:
+                fx = client.post(
+                    "/api/v1/admin/scheduling",
+                    headers=ahdr,
+                    json={
+                        "teacher_id": t2_id,
+                        "class_level": lv,
+                        "subject": subj,
+                        "board": brd,
+                        "language": "en",
+                        "chapter": f"{TEST_PREFIX} Flex {lv}",
+                        "topic": f"{subj} Flex Topic",
+                        "description": "Flexible multi-class allotment check.",
+                        "class_type": "live",
+                        "scheduled_date": dt,
+                        "start_time": st_tm,
+                        "end_time": en_tm,
+                        "max_participants": 30,
+                        "publish": True,
+                    },
+                )
+                assert fx.status_code == 201, fx.text
+
+            td2_after = client.get("/api/v1/teacher/classes", headers=t2_hdr)
+            assert td2_after.status_code == 200
+            assert len(td2_after.json()["assigned_classes"]) == 3
             assert t2_id > 0
     finally:
         _cleanup()

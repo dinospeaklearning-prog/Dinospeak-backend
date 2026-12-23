@@ -78,7 +78,7 @@ def _to_summary(teacher: TeacherAccount) -> AdminTeacherSummaryOut:
     label = (
         _format_classes_label(eligible)
         if eligible
-        else (teacher.assigned_classes_label or "Not set")
+        else (teacher.assigned_classes_label or "Flexible (All 1–12)")
     )
     lang = "ta" if teacher.preferred_language == "ta" else "en"
     return AdminTeacherSummaryOut(
@@ -244,7 +244,7 @@ def create_admin_teacher(
 
     admin_user = str(admin.get("sub", "admin"))
     clean_name = " ".join(payload.full_name.strip().split())
-    classes_label = _format_classes_label(payload.eligible_classes)
+    classes_label = _format_classes_label(payload.eligible_classes) if payload.eligible_classes else ""
 
     teacher = TeacherAccount(
         username=payload.username,
@@ -270,7 +270,7 @@ def create_admin_teacher(
         teacher_id=teacher.id,
         admin_username=admin_user,
         action="created",
-        detail=f"Created teacher {clean_name} ({teacher.subject_specialty}, {classes_label}).",
+        detail=f"Created teacher account {clean_name} (@{teacher.username}).",
     )
     db.commit()
     db.refresh(teacher)

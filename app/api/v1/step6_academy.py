@@ -88,7 +88,7 @@ def _get_teacher_and_class_ids(db: Session, teacher_claims: dict[str, Any]) -> t
         db.execute(select(AcademyClass.id).where(AcademyClass.teacher_id == tid)).scalars().all()
     )
     all_cids = assigned_cids | direct_cids
-    eligible_levels = {int(c) for c in (teacher.eligible_classes_json or []) if isinstance(c, int) or str(c).isdigit()}
+    eligible_levels: set[int] = set()
     if all_cids:
         for lvl in db.execute(select(AcademyClass.class_level).where(AcademyClass.id.in_(all_cids))).scalars().all():
             eligible_levels.add(int(lvl))

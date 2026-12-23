@@ -217,27 +217,6 @@ def _check_teacher_eligibility_and_overlap(
             detail="Only active teachers can receive class assignments.",
         )
 
-    eligible = [int(c) for c in (teacher.eligible_classes_json or []) if 1 <= int(c) <= 12]
-    if eligible and class_level not in eligible:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"{teacher.full_name} is approved for Classes {', '.join(map(str, sorted(eligible)))}, not Class {class_level}.",
-        )
-
-    if (teacher.subject_specialty or "").strip():
-        if teacher.subject_specialty.strip().lower() != subject.strip().lower():
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=f"{teacher.full_name}'s approved subject is {teacher.subject_specialty}, not {subject}.",
-            )
-
-    if (teacher.board_preference or "").strip():
-        if teacher.board_preference.strip().lower() != board.strip().lower():
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=f"{teacher.full_name}'s assigned board is {teacher.board_preference}, not {board}.",
-            )
-
     existing = list(
         db.execute(
             select(AcademyClass)
