@@ -110,6 +110,9 @@ class TeacherAssignedClassOut(BaseModel):
     cancel_reason: str | None = None
     live_classroom_available: bool = False
     live_classroom_note: str = "Live classroom will be available in Step 5"
+    course_id: int | None = None
+    batch_id: int | None = None
+    is_course_batch_class: bool = False
 
 
 class TeacherStatsOut(BaseModel):

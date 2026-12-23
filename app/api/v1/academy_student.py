@@ -41,6 +41,7 @@ from app.models.academy import (
     AcademyXpTransaction,
 )
 from app.models.admin import AdminSession
+from app.models.courses import BatchStudentMembership, CourseRegistration
 from app.models.student import Student
 from app.models.teacher import TeacherAccount, TeacherClassAssignment
 from app.schemas.academy import (
@@ -69,6 +70,7 @@ from app.services.academy_service import (
     verify_video_stream_token,
 )
 from app.services.academy_ws import LiveParticipant, academy_live_hub
+from app.services.courses_service import verify_student_course_batch_live_access
 from app.services.games_service import sync_student_rewards_and_progress
 
 router = APIRouter(tags=["student-academy"])
@@ -169,12 +171,54 @@ def _load_student_academy_maps(
     dict[int, AcademyVideoProgress],
     dict[int, AcademyLiveAttendance],
 ]:
+    from sqlalchemy import and_, or_
     from app.api.v1.live_classroom import _auto_close_abandoned_sessions
 
     _auto_close_abandoned_sessions(db)
+    # Active authorized batch IDs for this student
+    active_batch_ids = list(
+        db.execute(
+            select(BatchStudentMembership.batch_id)
+            .join(
+                CourseRegistration,
+                CourseRegistration.id == BatchStudentMembership.registration_id,
+            )
+            .where(
+                BatchStudentMembership.student_id == sid,
+                BatchStudentMembership.is_active.is_(True),
+                CourseRegistration.authorized_by_admin.is_(True),
+                CourseRegistration.status == "enrolled",
+            )
+        ).scalars().all()
+    )
+
+    # Recorded classes remain untouched (class_level-based); live classes include ONLY:
+    # 1) course-batch live classes where student belongs to the exact authorized active batch
+    # 2) historical school-class live classes (is_course_batch_class=False & batch_id IS NULL)
+    live_batch_cond = (
+        and_(
+            AcademyClass.class_type == "live",
+            AcademyClass.batch_id.in_(active_batch_ids),
+        )
+        if active_batch_ids
+        else False
+    )
     classes = db.execute(
         select(AcademyClass)
-        .where(AcademyClass.is_published.is_(True), AcademyClass.class_level == cls)
+        .where(
+            AcademyClass.is_published.is_(True),
+            or_(
+                and_(AcademyClass.class_type == "recorded", AcademyClass.class_level == cls),
+                and_(
+                    AcademyClass.class_type == "live",
+                    AcademyClass.is_course_batch_class.is_(False),
+                    AcademyClass.batch_id.is_(None),
+                    AcademyClass.course_id.is_(None),
+                    AcademyClass.class_level == cls,
+                ),
+                live_batch_cond,
+            ),
+        )
         .order_by(AcademyClass.scheduled_at.asc().nullslast(), AcademyClass.created_at.desc())
     ).scalars().all()
     ents = {
@@ -733,6 +777,13 @@ def list_live_class_doubts(
     student: dict[str, Any] = Depends(require_student),
 ) -> list[AcademyLiveDoubtOut]:
     sid, _, _ = _student_ctx(student)
+    cls_obj = db.get(AcademyClass, class_id)
+    if cls_obj is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Live class not found.")
+    if cls_obj.is_course_batch_class or cls_obj.batch_id is not None or cls_obj.course_id is not None:
+        ok, reason, _, _ = verify_student_course_batch_live_access(db, student_id=sid, academy_class=cls_obj)
+        if not ok:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=reason)
     rows = db.execute(
         select(AcademyLiveDoubt)
         .where(AcademyLiveDoubt.class_id == class_id)
@@ -764,7 +815,13 @@ async def submit_live_doubt(
 ) -> AcademyLiveDoubtOut:
     sid, cls, name = _student_ctx(student)
     cls_obj = db.get(AcademyClass, class_id)
-    if cls_obj is None or cls_obj.class_level != cls:
+    if cls_obj is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Live class not found.")
+    if cls_obj.is_course_batch_class or cls_obj.batch_id is not None or cls_obj.course_id is not None:
+        ok, reason, _, _ = verify_student_course_batch_live_access(db, student_id=sid, academy_class=cls_obj)
+        if not ok:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=reason)
+    elif cls_obj.class_level != cls:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Live class not found.")
     doubt = AcademyLiveDoubt(
         class_id=class_id,
@@ -843,21 +900,30 @@ async def academy_live_websocket(
         elif role_claim == "student":
             sid = int(claims["student_id"])
             cls_lvl = int(claims["class_level"])
-            if not cls_obj.is_published or cls_obj.class_level != cls_lvl:
+            if not cls_obj.is_published:
                 await websocket.close(code=1008)
                 return
-            ent = db.execute(
-                select(AcademyClassEntitlement).where(
-                    AcademyClassEntitlement.student_id == sid,
-                    AcademyClassEntitlement.class_id == class_id,
-                    AcademyClassEntitlement.status == "active",
-                )
-            ).scalar_one_or_none()
-            if ent is None and cls_obj.required_xp > 0:
-                await websocket.close(code=1008)
-                return
-            if ent is None and cls_obj.required_xp == 0:
-                atomic_unlock_academy_class(db, student_id=sid, class_level=cls_lvl, class_id=class_id)
+            if cls_obj.is_course_batch_class or cls_obj.batch_id is not None or cls_obj.course_id is not None:
+                ok, _, _, _ = verify_student_course_batch_live_access(db, student_id=sid, academy_class=cls_obj)
+                if not ok:
+                    await websocket.close(code=1008)
+                    return
+            else:
+                if cls_obj.class_level != cls_lvl:
+                    await websocket.close(code=1008)
+                    return
+                ent = db.execute(
+                    select(AcademyClassEntitlement).where(
+                        AcademyClassEntitlement.student_id == sid,
+                        AcademyClassEntitlement.class_id == class_id,
+                        AcademyClassEntitlement.status == "active",
+                    )
+                ).scalar_one_or_none()
+                if ent is None and cls_obj.required_xp > 0:
+                    await websocket.close(code=1008)
+                    return
+                if ent is None and cls_obj.required_xp == 0:
+                    atomic_unlock_academy_class(db, student_id=sid, class_level=cls_lvl, class_id=class_id)
 
             att = db.execute(
                 select(AcademyLiveAttendance).where(

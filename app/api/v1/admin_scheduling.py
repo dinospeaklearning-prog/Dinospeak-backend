@@ -197,6 +197,9 @@ def serialize_scheduled_class(
         cancel_reason=getattr(cls, "cancel_reason", None),
         live_classroom_available=can_start,
         live_classroom_note=start_note,
+        course_id=getattr(cls, "course_id", None),
+        batch_id=getattr(cls, "batch_id", None),
+        is_course_batch_class=bool(getattr(cls, "is_course_batch_class", False)),
     )
 
 

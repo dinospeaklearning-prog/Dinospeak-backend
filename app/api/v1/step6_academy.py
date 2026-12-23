@@ -26,6 +26,7 @@ from app.models.academy import (
     AcademyMediaBlob,
     AcademySubmission,
 )
+from app.models.courses import BatchStudentMembership, Course, CourseBatch, CourseRegistration
 from app.models.student import Student
 from app.models.teacher import AcademyClassHistory, TeacherAccount, TeacherClassAssignment
 from app.schemas.academy import AdminGradeSubmissionRequest
@@ -46,6 +47,7 @@ from app.schemas.step6_academy import (
     TeacherRecordingSaveRequest,
 )
 from app.services.academy_service import ACADEMY_THUMBS_DIR, ACADEMY_VIDEOS_DIR
+from app.services.courses_service import verify_student_course_batch_live_access
 from app.services.step6_service import (
     build_live_quiz_leaderboard,
     compute_attendance_metrics,
@@ -567,7 +569,13 @@ def student_submit_live_quiz_answer(
     sid = int(student_claims["student_id"])
     stu = db.get(Student, sid)
     cls = db.get(AcademyClass, class_id)
-    if stu is None or cls is None or not cls.is_published or stu.class_level != cls.class_level:
+    if stu is None or cls is None or not cls.is_published:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not eligible for this live class quiz.")
+    if cls.is_course_batch_class or cls.batch_id is not None or cls.course_id is not None:
+        ok, reason, _, _ = verify_student_course_batch_live_access(db, student_id=sid, academy_class=cls)
+        if not ok:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=reason)
+    elif stu.class_level != cls.class_level:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not eligible for this live class quiz.")
 
     sess = db.execute(
@@ -756,7 +764,19 @@ def _gather_attendance_records(
         class_dur = max(1, int((ended - started).total_seconds())) if started else max(60, int((c.duration_minutes or 30) * 60))
         s_date = _ist_date_str((s.actual_started_at if s else None) or c.scheduled_at or c.created_at)
 
-        for st in students_by_lvl.get(c.class_level, []):
+        for st in (
+            db.execute(
+                select(Student)
+                .join(BatchStudentMembership, BatchStudentMembership.student_id == Student.id)
+                .where(
+                    BatchStudentMembership.batch_id == c.batch_id,
+                    BatchStudentMembership.is_active.is_(True),
+                )
+                .order_by(Student.full_name.asc())
+            ).scalars().all()
+            if (c.is_course_batch_class or c.batch_id is not None) and c.batch_id is not None
+            else students_by_lvl.get(c.class_level, [])
+        ):
             att = att_map.get((c.id, st.id))
             eligible_pairs += 1
             if att is not None:
@@ -1467,7 +1487,13 @@ def student_get_live_completion_result(
     sid = int(student_claims["student_id"])
     stu = db.get(Student, sid)
     cls = db.get(AcademyClass, class_id)
-    if stu is None or cls is None or not cls.is_published or stu.class_level != cls.class_level:
+    if stu is None or cls is None or not cls.is_published:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Class result not found.")
+    if cls.is_course_batch_class or cls.batch_id is not None or cls.course_id is not None:
+        ok, _, _, _ = verify_student_course_batch_live_access(db, student_id=sid, academy_class=cls)
+        if not ok:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized for this class result.")
+    elif stu.class_level != cls.class_level:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Class result not found.")
 
     sess = db.execute(
@@ -1492,14 +1518,29 @@ def student_list_academy_results(
     if stu is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found.")
 
+    active_bids = list(
+        db.execute(
+            select(BatchStudentMembership.batch_id)
+            .join(CourseRegistration, CourseRegistration.id == BatchStudentMembership.registration_id)
+            .where(
+                BatchStudentMembership.student_id == sid,
+                BatchStudentMembership.is_active.is_(True),
+                CourseRegistration.authorized_by_admin.is_(True),
+                CourseRegistration.status == "enrolled",
+            )
+        ).scalars().all()
+    )
     classes = list(
         db.execute(
             select(AcademyClass)
             .where(
                 AcademyClass.is_published.is_(True),
                 AcademyClass.class_type == "live",
-                AcademyClass.class_level == stu.class_level,
                 AcademyClass.status == "ended",
+                or_(
+                    AcademyClass.class_level == stu.class_level,
+                    AcademyClass.batch_id.in_(active_bids) if active_bids else False,
+                ),
             )
             .order_by(AcademyClass.scheduled_at.desc().nullslast(), AcademyClass.id.desc())
             .limit(30)

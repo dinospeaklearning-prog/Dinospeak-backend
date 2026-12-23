@@ -25,6 +25,12 @@ from app.models.adventure import (
     StudentAdventureRoundRecord,
     StudentAdventureState,
 )
+from app.models.courses import (
+    BatchStudentMembership,
+    Course,
+    CourseBatch,
+    CourseRegistration,
+)
 from app.models.fun_zone import (
     FunDrawingTemplate,
     FunMediaBlob,
@@ -132,4 +138,8 @@ __all__ = [
     "AcademyClassHistory",
     "TeacherPhotoBlob",
     "TeacherAuditLog",
+    "Course",
+    "CourseBatch",
+    "CourseRegistration",
+    "BatchStudentMembership",
 ]

@@ -21,6 +21,7 @@ from app.models.academy import (
     AcademyLiveSession,
     AcademyLiveSignal,
 )
+from app.models.courses import BatchStudentMembership, Course, CourseBatch, CourseRegistration
 from app.models.student import Student
 from app.models.teacher import AcademyClassHistory, TeacherAccount, TeacherClassAssignment
 from app.schemas.live_classroom import (
@@ -44,6 +45,7 @@ from app.schemas.live_classroom import (
     TeacherStartLiveRequest,
 )
 from app.services.academy_service import atomic_unlock_academy_class
+from app.services.courses_service import verify_student_course_batch_live_access
 from app.services.step6_service import recalculate_session_attendance, serialize_live_quiz_state
 
 IST_ZONE = ZoneInfo("Asia/Kolkata")
@@ -435,6 +437,8 @@ def teacher_start_live_classroom(
         sess = AcademyLiveSession(
             class_id=cls.id,
             teacher_id=teacher.id,
+            course_id=cls.course_id,
+            batch_id=cls.batch_id,
             teacher_name=teacher.full_name,
             teacher_peer_id=teacher_peer,
             status="live",
@@ -492,6 +496,114 @@ def teacher_start_live_classroom(
         last_signal_id=0,
         last_chat_id=0,
     )
+
+
+@router.get("/teacher/live/{class_id}/roster")
+def teacher_live_class_roster(
+    class_id: int,
+    db: Session = Depends(get_db),
+    teacher_claims: dict[str, Any] = Depends(require_teacher),
+) -> dict[str, Any]:
+    """Return full assigned batch roster and realtime join/leave/mic/hand state for the live classroom."""
+    teacher, cls = _require_assigned_teacher_and_class(db, class_id, teacher_claims)
+    sess = db.execute(
+        select(AcademyLiveSession)
+        .where(AcademyLiveSession.class_id == class_id)
+        .order_by(AcademyLiveSession.id.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+
+    if cls.batch_id is not None:
+        mems = list(
+            db.execute(
+                select(BatchStudentMembership, Student)
+                .join(Student, Student.id == BatchStudentMembership.student_id)
+                .where(
+                    BatchStudentMembership.batch_id == cls.batch_id,
+                    BatchStudentMembership.is_active.is_(True),
+                )
+                .order_by(Student.full_name.asc())
+            ).all()
+        )
+        assigned_students = [stu for _, stu in mems]
+    else:
+        assigned_students = list(
+            db.execute(
+                select(Student)
+                .where(Student.class_level == cls.class_level)
+                .order_by(Student.full_name.asc())
+            ).scalars().all()
+        )
+
+    part_by_uid: dict[int, AcademyLiveParticipant] = {}
+    if sess is not None:
+        for p in db.execute(
+            select(AcademyLiveParticipant).where(
+                AcademyLiveParticipant.session_id == sess.id,
+                AcademyLiveParticipant.role == "student",
+            )
+        ).scalars().all():
+            part_by_uid[p.user_id] = p
+
+    att_by_uid = {
+        a.student_id: a
+        for a in db.execute(
+            select(AcademyLiveAttendance).where(AcademyLiveAttendance.class_id == class_id)
+        ).scalars().all()
+    }
+
+    roster: list[dict[str, Any]] = []
+    connected_cnt = 0
+    joined_cnt = 0
+    left_cnt = 0
+    not_joined_cnt = 0
+
+    for stu in assigned_students:
+        p = part_by_uid.get(stu.id)
+        att = att_by_uid.get(stu.id)
+        if p and p.is_online and not p.is_removed:
+            conn_status = "connected"
+            connected_cnt += 1
+            joined_cnt += 1
+        elif p is not None or att is not None:
+            conn_status = "left"
+            left_cnt += 1
+            joined_cnt += 1
+        else:
+            conn_status = "not_joined"
+            not_joined_cnt += 1
+        roster.append(
+            {
+                "student_id": stu.id,
+                "student_code": f"STD{stu.id:04d}",
+                "student_name": stu.full_name,
+                "class_level": stu.class_level,
+                "peer_id": p.peer_id if p else f"student_{stu.id}",
+                "status": conn_status,
+                "hand_raised": bool(p and p.hand_raised),
+                "mic_permitted": bool(p and p.mic_permitted),
+                "is_muted_by_teacher": bool(p and p.is_muted_by_teacher),
+                "joined_at": (p.joined_at if p else (att.joined_at if att else None)),
+                "left_at": (p.left_at if p else (att.left_at if att else None)),
+                "connected_seconds": int((p.total_connected_seconds if p else (att.connected_seconds if att else 0)) or 0),
+            }
+        )
+
+    course = db.get(Course, cls.course_id) if getattr(cls, "course_id", None) else None
+    batch = db.get(CourseBatch, cls.batch_id) if getattr(cls, "batch_id", None) else None
+    return {
+        "class_id": cls.id,
+        "course_name": course.name if course else cls.subject,
+        "batch_name": batch.batch_name if batch else cls.chapter,
+        "batch_code": batch.batch_code if batch else "",
+        "teacher_name": teacher.full_name,
+        "total_assigned": len(assigned_students),
+        "connected_count": connected_cnt,
+        "joined_count": joined_cnt,
+        "not_joined_count": not_joined_cnt,
+        "left_count": left_cnt,
+        "roster": roster,
+    }
 
 
 @router.post("/teacher/live/{class_id}/sync", response_model=LiveSyncResponse)
@@ -900,7 +1012,22 @@ def _require_student_live_access(
     name = str(student_claims.get("name") or "Student")
 
     cls = db.get(AcademyClass, class_id)
-    if cls is None or not cls.is_published or cls.class_level != cls_lvl or cls.class_type != "live":
+    if cls is None or not cls.is_published or cls.class_type != "live":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You are not authorized to access this live class.",
+        )
+
+    if cls.is_course_batch_class or cls.batch_id is not None or cls.course_id is not None:
+        ok, reason, _, _ = verify_student_course_batch_live_access(db, student_id=sid, academy_class=cls)
+        if not ok:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=reason,
+            )
+        return sid, cls_lvl, name, cls, True
+
+    if cls.class_level != cls_lvl:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You are not authorized to access this live class.",
@@ -1115,6 +1242,8 @@ def student_join_live_classroom(
             AcademyLiveAttendance(
                 student_id=sid,
                 class_id=class_id,
+                course_id=cls.course_id,
+                batch_id=cls.batch_id,
                 joined_at=now,
                 rejoin_count=0,
                 connected_seconds=0,
@@ -1125,6 +1254,8 @@ def student_join_live_classroom(
         if att.joined_at is None:
             att.joined_at = now
         att.live_session_id = sess.id
+        att.course_id = att.course_id or cls.course_id
+        att.batch_id = att.batch_id or cls.batch_id
         att.left_at = None
         att.rejoin_count = int(att.rejoin_count or 0) + 1
 
@@ -1217,9 +1348,20 @@ def student_send_live_signal(
     ).scalar_one_or_none()
     if part is None:
         raise HTTPException(status_code=403, detail="Join the classroom first.")
-    # Enforce student signaling only targets the class teacher (never arbitrary peers)
+    # Enforce student signaling only targets the class teacher and stays strictly audio-only
     if payload.to_peer_id != sess.teacher_peer_id:
         raise HTTPException(status_code=403, detail="Students can only signal the classroom teacher.")
+    if payload.signal_type in ("camera_state", "screen_share", "student_video", "video_offer"):
+        raise HTTPException(status_code=403, detail="Students are strictly restricted to audio-only participation.")
+    if payload.signal_type == "webrtc_answer" and isinstance(payload.payload, dict):
+        sdp_raw = str(payload.payload.get("sdp") or "")
+        if "m=video" in sdp_raw:
+            video_section = sdp_raw.split("m=video", 1)[1].split("m=", 1)[0]
+            if "a=sendrecv" in video_section or "a=sendonly" in video_section:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Unauthorized student video publishing rejected (audio-only policy).",
+                )
 
     sig = AcademyLiveSignal(
         session_id=sess.id,

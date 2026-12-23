@@ -17,6 +17,7 @@ from app.core.security import (
 )
 from app.db.session import get_db
 from app.models.academy import AcademyClass, AcademyClassEntitlement
+from app.models.courses import BatchStudentMembership
 from app.models.teacher import TeacherAccount, TeacherClassAssignment
 from app.schemas.teacher import (
     TeacherAssignedClassOut,
@@ -106,11 +107,34 @@ def _load_assigned_classes(db: Session, teacher: TeacherAccount) -> list[Teacher
         ).all()
     )
 
+    batch_ids = [c.batch_id for c in rows if getattr(c, "batch_id", None)]
+    batch_counts = (
+        dict(
+            db.execute(
+                select(
+                    BatchStudentMembership.batch_id,
+                    func.count(BatchStudentMembership.id),
+                )
+                .where(
+                    BatchStudentMembership.batch_id.in_(batch_ids),
+                    BatchStudentMembership.is_active.is_(True),
+                )
+                .group_by(BatchStudentMembership.batch_id)
+            ).all()
+        )
+        if batch_ids
+        else {}
+    )
+
     return [
         serialize_scheduled_class(
             c,
             teacher=teacher,
-            student_count=int(ent_counts.get(c.id, 0)),
+            student_count=(
+                int(batch_counts.get(c.batch_id, 0))
+                if getattr(c, "batch_id", None)
+                else int(ent_counts.get(c.id, 0))
+            ),
         )
         for c in rows
     ]

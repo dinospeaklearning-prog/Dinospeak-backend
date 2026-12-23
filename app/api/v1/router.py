@@ -12,6 +12,7 @@ from app.api.v1.admin_rounds import router as admin_rounds_router
 from app.api.v1.admin_scheduling import router as admin_scheduling_router
 from app.api.v1.admin_study import router as admin_study_router
 from app.api.v1.admin_teachers import router as admin_teachers_router
+from app.api.v1.courses import router as courses_router
 from app.api.v1.health import router as health_router
 from app.api.v1.live_classroom import router as live_classroom_router
 from app.api.v1.step6_academy import router as step6_academy_router
@@ -50,3 +51,4 @@ api_v1_router.include_router(step6_academy_router)
 api_v1_router.include_router(student_games_router)
 api_v1_router.include_router(student_modules_router)
 api_v1_router.include_router(teacher_router)
+api_v1_router.include_router(courses_router)

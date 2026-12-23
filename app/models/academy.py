@@ -48,6 +48,15 @@ class AcademyClass(Base):
     teacher_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("teacher_accounts.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    course_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("courses.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    batch_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("course_batches.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    is_course_batch_class: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default="false", index=True
+    )
     language: Mapped[str] = mapped_column(String(16), nullable=False, server_default="en")
     thumbnail_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     video_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
@@ -157,6 +166,12 @@ class AcademyLiveAttendance(Base):
     attendance_percent: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default="0")
     attendance_status: Mapped[str] = mapped_column(String(24), nullable=False, server_default="absent")
     is_late: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    course_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("courses.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    batch_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("course_batches.id", ondelete="SET NULL"), nullable=True, index=True
+    )
 
 
 class AcademyLiveDoubt(Base):
@@ -248,6 +263,12 @@ class AcademyLiveSession(Base):
     )
     teacher_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("teacher_accounts.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    course_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("courses.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    batch_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("course_batches.id", ondelete="SET NULL"), nullable=True, index=True
     )
     teacher_name: Mapped[str] = mapped_column(String(120), nullable=False, server_default="Teacher")
     teacher_peer_id: Mapped[str] = mapped_column(String(64), nullable=False)
