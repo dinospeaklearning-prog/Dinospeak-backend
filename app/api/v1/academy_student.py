@@ -33,12 +33,15 @@ from app.models.academy import (
     AcademyClassEntitlement,
     AcademyLiveAttendance,
     AcademyLiveDoubt,
+    AcademyLiveParticipant,
+    AcademyLiveSession,
     AcademySubmission,
     AcademyVideoProgress,
     AcademyXpTransaction,
 )
 from app.models.admin import AdminSession
 from app.models.student import Student
+from app.models.teacher import TeacherAccount, TeacherClassAssignment
 from app.schemas.academy import (
     AcademyAssignmentOut,
     AcademyClassOut,
@@ -74,6 +77,89 @@ def _student_ctx(student: dict[str, Any]) -> tuple[int, int, str]:
     return int(student["student_id"]), int(student["class_level"]), str(student.get("name", "Student"))
 
 
+def _norm_board(b: str) -> str:
+    low = (b or "").strip().lower()
+    if low in {"tn state board", "tamil nadu state board"}:
+        return "tn_state_board"
+    return low
+
+
+def _build_enriched_class_outs(
+    db: Session,
+    classes: list[AcademyClass],
+    ents: dict[int, AcademyClassEntitlement],
+    progs: dict[int, AcademyVideoProgress],
+    atts: dict[int, AcademyLiveAttendance],
+) -> list[AcademyClassOut]:
+    if not classes:
+        return []
+    cids = [c.id for c in classes]
+    assign_rows = {
+        a.academy_class_id: a.teacher_id
+        for a in db.execute(
+            select(TeacherClassAssignment).where(TeacherClassAssignment.academy_class_id.in_(cids))
+        ).scalars().all()
+    }
+    tids = list({tid for tid in assign_rows.values() if tid})
+    teachers_map = (
+        {
+            t.id: t
+            for t in db.execute(
+                select(TeacherAccount).where(TeacherAccount.id.in_(tids))
+            ).scalars().all()
+        }
+        if tids
+        else {}
+    )
+    sess_map: dict[int, AcademyLiveSession] = {}
+    for s in db.execute(
+        select(AcademyLiveSession)
+        .where(AcademyLiveSession.class_id.in_(cids))
+        .order_by(AcademyLiveSession.id.asc())
+    ).scalars().all():
+        sess_map[s.class_id] = s
+
+    live_sess_ids = [s.id for s in sess_map.values() if s.status == "live"]
+    online_cnts = (
+        {
+            int(sid): int(cnt)
+            for sid, cnt in db.execute(
+                select(AcademyLiveParticipant.session_id, func.count(AcademyLiveParticipant.id))
+                .where(
+                    AcademyLiveParticipant.session_id.in_(live_sess_ids),
+                    AcademyLiveParticipant.role == "student",
+                    AcademyLiveParticipant.is_online.is_(True),
+                    AcademyLiveParticipant.is_removed.is_(False),
+                )
+                .group_by(AcademyLiveParticipant.session_id)
+            ).all()
+        }
+        if live_sess_ids
+        else {}
+    )
+
+    result: list[AcademyClassOut] = []
+    for c in classes:
+        tid = assign_rows.get(c.id)
+        tch = teachers_map.get(tid) if tid else None
+        photo = f"/admin/teachers/media/{tch.photo_filename}" if tch and tch.photo_filename else None
+        sess = sess_map.get(c.id)
+        cnt = online_cnts.get(sess.id, 0) if (sess and sess.status == "live") else 0
+        result.append(
+            build_class_out(
+                c,
+                ent=ents.get(c.id),
+                vprog=progs.get(c.id),
+                att=atts.get(c.id),
+                teacher_photo_url=photo,
+                live_participants_count=cnt,
+                actual_started_at=sess.actual_started_at if sess else None,
+                actual_ended_at=sess.actual_ended_at if sess else None,
+            )
+        )
+    return result
+
+
 def _load_student_academy_maps(
     db: Session, sid: int, cls: int
 ) -> tuple[
@@ -82,6 +168,9 @@ def _load_student_academy_maps(
     dict[int, AcademyVideoProgress],
     dict[int, AcademyLiveAttendance],
 ]:
+    from app.api.v1.live_classroom import _auto_close_abandoned_sessions
+
+    _auto_close_abandoned_sessions(db)
     classes = db.execute(
         select(AcademyClass)
         .where(AcademyClass.is_published.is_(True), AcademyClass.class_level == cls)
@@ -123,10 +212,7 @@ def get_academy_landing(
     db.commit()
 
     classes, ents, progs, atts = _load_student_academy_maps(db, sid, cls)
-    all_out = [
-        build_class_out(c, ent=ents.get(c.id), vprog=progs.get(c.id), att=atts.get(c.id))
-        for c in classes
-    ]
+    all_out = _build_enriched_class_outs(db, classes, ents, progs, atts)
 
     # Filter view items without dropping global counts
     q_low = (search or "").strip().lower()
@@ -135,7 +221,7 @@ def get_academy_landing(
         if item.status == "archived":
             continue
         if board and board != "all" and board != "All Boards":
-            if item.board.lower() != board.lower() and item.board != "All Boards":
+            if _norm_board(item.board) != _norm_board(board) and item.board != "All Boards":
                 continue
         if subject and subject != "all" and item.subject.lower() != subject.lower():
             continue
@@ -149,7 +235,10 @@ def get_academy_landing(
                 continue
         filtered.append(item)
 
-    live_classes = [c for c in filtered if c.class_type == "live" and c.status != "cancelled"]
+    live_classes = sorted(
+        [c for c in filtered if c.class_type == "live" and c.status != "cancelled"],
+        key=lambda x: (0 if x.status == "live" else 1 if x.status in ("scheduled", "published") else 2, x.scheduled_at.isoformat() if x.scheduled_at else "9999"),
+    )
     recorded_classes = [c for c in filtered if c.class_type == "recorded"]
     continue_watching = [
         c for c in all_out if c.class_type == "recorded" and 0 < c.watch_progress_percent < 100
@@ -207,10 +296,7 @@ def get_academy_my_classes(
     db.commit()
 
     classes, ents, progs, atts = _load_student_academy_maps(db, sid, cls)
-    all_out = [
-        build_class_out(c, ent=ents.get(c.id), vprog=progs.get(c.id), att=atts.get(c.id))
-        for c in classes
-    ]
+    all_out = _build_enriched_class_outs(db, classes, ents, progs, atts)
 
     if subject and subject != "all":
         scoped = [c for c in all_out if c.subject.lower() == subject.lower()]
@@ -294,13 +380,14 @@ def get_academy_schedule(
 ) -> list[AcademyClassOut]:
     sid, cls, _ = _student_ctx(student)
     classes, ents, progs, atts = _load_student_academy_maps(db, sid, cls)
+    all_out = _build_enriched_class_outs(db, classes, ents, progs, atts)
     out = []
-    for c in classes:
+    for c in all_out:
         if c.class_type != "live" and c.scheduled_at is None:
             continue
         if subject and subject != "all" and c.subject.lower() != subject.lower():
             continue
-        out.append(build_class_out(c, ent=ents.get(c.id), vprog=progs.get(c.id), att=atts.get(c.id)))
+        out.append(c)
     return out
 
 

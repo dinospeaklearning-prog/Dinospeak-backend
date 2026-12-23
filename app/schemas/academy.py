@@ -49,6 +49,13 @@ class AcademyClassOut(BaseModel):
     reward_xp: int
     status: str
     is_published: bool
+    teacher_photo_url: str | None = None
+    scheduled_date_ist: str = ""
+    start_time_ist: str = ""
+    end_time_ist: str = ""
+    max_participants: int = 40
+    actual_started_at: datetime | None = None
+    actual_ended_at: datetime | None = None
     # Student-contextual fields
     is_unlocked: bool = False
     xp_paid: int = 0

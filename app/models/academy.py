@@ -215,3 +215,109 @@ class AcademySubmission(Base):
     xp_awarded: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     graded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AcademyLiveSession(Base):
+    """Persistent Step 5 live classroom session (serverless-safe, zero-cost WebRTC coordinator & Step 6 foundation)."""
+
+    __tablename__ = "academy_live_sessions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    class_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("academy_classes.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    teacher_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("teacher_accounts.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    teacher_name: Mapped[str] = mapped_column(String(120), nullable=False, server_default="Teacher")
+    teacher_peer_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(24), nullable=False, server_default="live", index=True
+    )  # live | ended | cancelled
+    actual_started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    actual_ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    ended_by_role: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    end_reason: Mapped[str] = mapped_column(String(255), nullable=False, server_default="")
+    camera_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    mic_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    screen_sharing_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    max_live_capacity: Mapped[int] = mapped_column(Integer, nullable=False, server_default="12")
+    peak_participants_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    teacher_heartbeat_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    # Step 6 forward-compatible foundations (inactive in Step 5)
+    quiz_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    class_points_awarded: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    recording_status: Mapped[str] = mapped_column(String(24), nullable=False, server_default="disabled")
+
+
+class AcademyLiveParticipant(Base):
+    """Real-time participant roster, join/leave ledger, raise-hand & mic permission state per live session."""
+
+    __tablename__ = "academy_live_participants"
+    __table_args__ = (UniqueConstraint("session_id", "peer_id", name="uq_live_sess_peer"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    session_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("academy_live_sessions.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    class_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("academy_classes.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    peer_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    role: Mapped[str] = mapped_column(String(20), nullable=False, server_default="student")
+    user_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    display_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    is_online: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true", index=True)
+    hand_raised: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    hand_raised_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    mic_permitted: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    is_muted_by_teacher: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    is_removed: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    left_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_heartbeat_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    total_connected_seconds: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    participation_points: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+
+
+class AcademyLiveChatMessage(Base):
+    """Sanitized real-time classroom chat messages scoped to a live session."""
+
+    __tablename__ = "academy_live_chat_messages"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    session_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("academy_live_sessions.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    class_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("academy_classes.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    sender_role: Mapped[str] = mapped_column(String(20), nullable=False)
+    sender_user_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    sender_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    message_text: Mapped[str] = mapped_column(Text, nullable=False)
+    is_pinned: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    is_deleted: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class AcademyLiveSignal(Base):
+    """PostgreSQL-backed WebRTC offer/answer/ICE & control signals (serverless-compatible)."""
+
+    __tablename__ = "academy_live_signals"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    session_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("academy_live_sessions.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    from_peer_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    to_peer_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    signal_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    payload_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)

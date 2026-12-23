@@ -124,6 +124,8 @@ def format_ist_times_and_display_status(
 
     if st == "draft" or not cls.is_published:
         disp = "Draft"
+    elif st == "live":
+        disp = "LIVE NOW"
     elif st == "cancelled":
         disp = "Cancelled"
     elif st in {"completed", "ended"}:
@@ -152,7 +154,10 @@ def serialize_scheduled_class(
     teacher: TeacherAccount | None,
     student_count: int = 0,
 ) -> TeacherAssignedClassOut:
+    from app.api.v1.live_classroom import is_teacher_start_window_open
+
     date_ist, start_ist, end_ist, disp, is_today, end_utc = format_ist_times_and_display_status(cls)
+    can_start, start_note = is_teacher_start_window_open(cls)
     t_code = f"TEA{teacher.id:03d}" if teacher else ""
     photo_url = (
         f"/admin/teachers/media/{teacher.photo_filename}"
@@ -190,8 +195,8 @@ def serialize_scheduled_class(
         teacher_name=teacher.full_name if teacher else cls.teacher_name,
         teacher_photo_url=photo_url,
         cancel_reason=getattr(cls, "cancel_reason", None),
-        live_classroom_available=False,
-        live_classroom_note="Live classroom will be available in Step 5",
+        live_classroom_available=can_start,
+        live_classroom_note=start_note,
     )
 
 

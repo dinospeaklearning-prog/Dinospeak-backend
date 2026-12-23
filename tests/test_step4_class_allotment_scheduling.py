@@ -159,7 +159,7 @@ def test_step4_class_allotment_scheduling_and_teacher_sync() -> None:
             assert cls1["scheduled_date_ist"] == today_str
             assert cls1["start_time_ist"] == "04:00 PM"
             assert cls1["end_time_ist"] == "05:00 PM"
-            assert cls1["live_classroom_available"] is False
+            assert cls1["live_classroom_available"] is True
 
             # 2. Save Draft Class 2 (Tomorrow IST, 10:00 - 10:45, publish=False)
             c2 = client.post(

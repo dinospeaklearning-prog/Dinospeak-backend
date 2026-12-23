@@ -92,8 +92,41 @@ def build_class_out(
     ent: AcademyClassEntitlement | None = None,
     vprog: AcademyVideoProgress | None = None,
     att: AcademyLiveAttendance | None = None,
+    teacher_photo_url: str | None = None,
+    live_participants_count: int | None = None,
+    actual_started_at: datetime | None = None,
+    actual_ended_at: datetime | None = None,
 ) -> AcademyClassOut:
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+
+    ist = ZoneInfo("Asia/Kolkata")
+    date_ist, start_ist, end_ist = "", "", ""
+    if cls_obj.scheduled_at is not None:
+        s_utc = (
+            cls_obj.scheduled_at.replace(tzinfo=timezone.utc)
+            if cls_obj.scheduled_at.tzinfo is None
+            else cls_obj.scheduled_at.astimezone(timezone.utc)
+        )
+        e_utc = (
+            cls_obj.end_at.replace(tzinfo=timezone.utc)
+            if getattr(cls_obj, "end_at", None) is not None and cls_obj.end_at.tzinfo is None
+            else (
+                cls_obj.end_at.astimezone(timezone.utc)
+                if getattr(cls_obj, "end_at", None) is not None
+                else s_utc + timedelta(minutes=max(10, cls_obj.duration_minutes or 45))
+            )
+        )
+        date_ist = s_utc.astimezone(ist).strftime("%d %b %Y")
+        start_ist = s_utc.astimezone(ist).strftime("%I:%M %p")
+        end_ist = e_utc.astimezone(ist).strftime("%I:%M %p")
+
     unlocked = bool((ent is not None and ent.status == "active") or cls_obj.required_xp == 0)
+    resolved_live_count = (
+        live_participants_count
+        if live_participants_count is not None
+        else academy_live_hub.participant_count(cls_obj.id)
+    )
     return AcademyClassOut(
         id=cls_obj.id,
         code=cls_obj.code,
@@ -117,6 +150,13 @@ def build_class_out(
         reward_xp=cls_obj.reward_xp,
         status=cls_obj.status,
         is_published=cls_obj.is_published,
+        teacher_photo_url=teacher_photo_url,
+        scheduled_date_ist=date_ist,
+        start_time_ist=start_ist,
+        end_time_ist=end_ist,
+        max_participants=getattr(cls_obj, "max_participants", 40) or 40,
+        actual_started_at=actual_started_at,
+        actual_ended_at=actual_ended_at,
         is_unlocked=unlocked,
         xp_paid=ent.xp_paid if ent and ent.status == "active" else 0,
         watch_position_sec=vprog.last_position_sec if vprog else 0.0,
@@ -124,7 +164,7 @@ def build_class_out(
         watch_progress_percent=vprog.progress_percent if vprog else 0,
         watch_completed=vprog.completed if vprog else False,
         attended=att is not None,
-        live_participants_count=academy_live_hub.participant_count(cls_obj.id),
+        live_participants_count=resolved_live_count,
     )
 
 
