@@ -314,3 +314,12 @@ def test_complete_course_batch_live_access_and_audio_security() -> None:
 
     landing = client.get("/api/v1/student/academy/landing", headers=s_unreg_hdr).json()
     assert any(r["id"] == rec_id for r in landing["recorded_classes"])
+
+    # 10. Active teacher listing endpoint returns `items` under status=active without subject/class restrictions
+    t_list_res = client.get("/api/v1/admin/teachers?status=active&page=1&page_size=50", headers=adm)
+    assert t_list_res.status_code == 200
+    t_body = t_list_res.json()
+    assert isinstance(t_body.get("items"), list)
+    active_ids = {t["id"] for t in t_body["items"]}
+    assert t1_id in active_ids and t2_id in active_ids
+    assert all(t["is_active"] is True for t in t_body["items"])

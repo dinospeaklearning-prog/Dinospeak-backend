@@ -131,12 +131,16 @@ def test_razorpay_disabled_manual_flow_and_enabled_security():
         RAZORPAY_WEBHOOK_SECRET="rzp_webhook_secret_98765",
     )
     app.dependency_overrides[get_settings] = lambda: active_settings
+    run_tag = uuid4().hex[:6]
+    test_order_id = f"order_DinoTest_{run_tag}"
+    test_pay_id = f"pay_DinoTest_{run_tag}"
+    test_evt_id = f"evt_dino_ref_{run_tag}"
     try:
         # Student 2 creates order (amount comes strictly from DB course fee in paise)
         with patch(
             "app.api.v1.payments.create_razorpay_order_remote",
             return_value={
-                "id": "order_DinoTest1001",
+                "id": test_order_id,
                 "amount": int(vedic["fee_amount"]) * 100,
                 "currency": "INR",
                 "status": "created",
@@ -149,7 +153,7 @@ def test_razorpay_disabled_manual_flow_and_enabled_security():
             )
             assert ord_res.status_code == 200, ord_res.text
             ord_data = ord_res.json()
-            assert ord_data["order_id"] == "order_DinoTest1001"
+            assert ord_data["order_id"] == test_order_id
             assert ord_data["amount_paise"] == int(vedic["fee_amount"]) * 100
             assert ord_data["key_id"] == "rzp_test_dino_key"
             assert mock_ord.called
@@ -160,8 +164,8 @@ def test_razorpay_disabled_manual_flow_and_enabled_security():
             headers=stu2_hdr,
             json={
                 "course_id": vedic["id"],
-                "razorpay_order_id": "order_DinoTest1001",
-                "razorpay_payment_id": "pay_DinoTest9001",
+                "razorpay_order_id": test_order_id,
+                "razorpay_payment_id": test_pay_id,
                 "razorpay_signature": "bad_tampered_signature_0000",
             },
         )
@@ -170,14 +174,14 @@ def test_razorpay_disabled_manual_flow_and_enabled_security():
         # Authorized-only (not yet captured) payment must NOT mark Paid
         valid_sig = hmac.new(
             b"rzp_test_secret_12345",
-            b"order_DinoTest1001|pay_DinoTest9001",
+            f"{test_order_id}|{test_pay_id}".encode("utf-8"),
             hashlib.sha256,
         ).hexdigest()
         with patch(
             "app.api.v1.payments.fetch_razorpay_payment_remote",
             return_value={
-                "id": "pay_DinoTest9001",
-                "order_id": "order_DinoTest1001",
+                "id": test_pay_id,
+                "order_id": test_order_id,
                 "status": "authorized",
                 "amount": int(vedic["fee_amount"]) * 100,
                 "currency": "INR",
@@ -189,8 +193,8 @@ def test_razorpay_disabled_manual_flow_and_enabled_security():
                 headers=stu2_hdr,
                 json={
                     "course_id": vedic["id"],
-                    "razorpay_order_id": "order_DinoTest1001",
-                    "razorpay_payment_id": "pay_DinoTest9001",
+                    "razorpay_order_id": test_order_id,
+                    "razorpay_payment_id": test_pay_id,
                     "razorpay_signature": valid_sig,
                 },
             )
@@ -200,8 +204,8 @@ def test_razorpay_disabled_manual_flow_and_enabled_security():
         with patch(
             "app.api.v1.payments.fetch_razorpay_payment_remote",
             return_value={
-                "id": "pay_DinoTest9001",
-                "order_id": "order_DinoTest1001",
+                "id": test_pay_id,
+                "order_id": test_order_id,
                 "status": "captured",
                 "amount": int(vedic["fee_amount"]) * 100,
                 "currency": "INR",
@@ -213,8 +217,8 @@ def test_razorpay_disabled_manual_flow_and_enabled_security():
                 headers=stu2_hdr,
                 json={
                     "course_id": vedic["id"],
-                    "razorpay_order_id": "order_DinoTest1001",
-                    "razorpay_payment_id": "pay_DinoTest9001",
+                    "razorpay_order_id": test_order_id,
+                    "razorpay_payment_id": test_pay_id,
                     "razorpay_signature": valid_sig,
                 },
             )
@@ -229,8 +233,8 @@ def test_razorpay_disabled_manual_flow_and_enabled_security():
                 headers=stu2_hdr,
                 json={
                     "course_id": vedic["id"],
-                    "razorpay_order_id": "order_DinoTest1001",
-                    "razorpay_payment_id": "pay_DinoTest9001",
+                    "razorpay_order_id": test_order_id,
+                    "razorpay_payment_id": test_pay_id,
                     "razorpay_signature": valid_sig,
                 },
             )
@@ -250,7 +254,7 @@ def test_razorpay_disabled_manual_flow_and_enabled_security():
             {
                 "event": "refund.processed",
                 "payload": {
-                    "refund": {"entity": {"id": "rfnd_Dino001", "payment_id": "pay_DinoTest9001"}}
+                    "refund": {"entity": {"id": f"rfnd_Dino_{run_tag}", "payment_id": test_pay_id}}
                 },
             }
         ).encode("utf-8")
@@ -268,7 +272,7 @@ def test_razorpay_disabled_manual_flow_and_enabled_security():
             content=wh_body,
             headers={
                 "X-Razorpay-Signature": wh_sig,
-                "X-Razorpay-Event-Id": "evt_dino_ref_001",
+                "X-Razorpay-Event-Id": test_evt_id,
                 "Content-Type": "application/json",
             },
         )
@@ -281,7 +285,7 @@ def test_razorpay_disabled_manual_flow_and_enabled_security():
             content=wh_body,
             headers={
                 "X-Razorpay-Signature": wh_sig,
-                "X-Razorpay-Event-Id": "evt_dino_ref_001",
+                "X-Razorpay-Event-Id": test_evt_id,
                 "Content-Type": "application/json",
             },
         )
