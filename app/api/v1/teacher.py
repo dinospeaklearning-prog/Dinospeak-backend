@@ -11,10 +11,8 @@ from app.core.config import Settings, get_settings
 from app.core.rate_limit import enforce_rate_limit
 from app.core.security import (
     create_teacher_session_token,
-    hash_password,
     require_teacher,
     revoke_teacher_session,
-    verify_password_hash,
     verify_teacher_credentials,
 )
 from app.db.session import get_db
@@ -28,7 +26,6 @@ from app.schemas.teacher import (
     TeacherForgotPasswordResponse,
     TeacherLoginRequest,
     TeacherLoginResponse,
-    TeacherPasswordChangeRequest,
     TeacherProfileOut,
     TeacherProfileUpdateRequest,
     TeacherStatsOut,
@@ -67,7 +64,7 @@ def _teacher_to_profile(teacher: TeacherAccount) -> TeacherProfileOut:
         bio=teacher.bio or "",
         preferred_language=lang,  # type: ignore[arg-type]
         is_active=teacher.is_active,
-        must_change_password=teacher.must_change_password,
+        must_change_password=False,
         last_login_at=teacher.last_login_at,
         created_at=teacher.created_at,
     )
@@ -159,8 +156,8 @@ def teacher_forgot_password(
 ) -> TeacherForgotPasswordResponse:
     return TeacherForgotPasswordResponse(
         status="contact_admin",
-        message="Teacher passwords are managed securely by your school Administrator. Please contact the DinoSpeak Admin to reset your password.",
-        tamil_message="ஆசிரியர் கடவுச்சொல்லை உங்கள் DinoSpeak நிர்வாகி மட்டுமே மீட்டமைக்க முடியும். தயவுசெய்து நிர்வாகியைத் தொடர்பு கொள்ளவும்.",
+        message="Please contact your administrator to reset your password.",
+        tamil_message="உங்கள் கடவுச்சொல்லை மீட்டமைக்க உங்கள் நிர்வாகியைத் தொடர்பு கொள்ளவும்.",
     )
 
 
@@ -343,23 +340,3 @@ def update_teacher_self_profile(
     db.commit()
     db.refresh(teacher)
     return _teacher_to_profile(teacher)
-
-
-@router.post("/change-password")
-def change_teacher_password(
-    payload: TeacherPasswordChangeRequest,
-    teacher_claims: dict[str, Any] = Depends(require_teacher),
-    db: Session = Depends(get_db),
-) -> dict[str, str]:
-    teacher = db.get(TeacherAccount, int(teacher_claims["teacher_id"]))
-    if teacher is None or not teacher.is_active:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Teacher account not found.")
-    if not verify_password_hash(payload.current_password, teacher.password_hash):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Current password is incorrect.",
-        )
-    teacher.password_hash = hash_password(payload.new_password)
-    teacher.must_change_password = False
-    db.commit()
-    return {"status": "password_updated"}

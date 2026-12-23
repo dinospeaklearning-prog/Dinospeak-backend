@@ -259,7 +259,7 @@ def create_admin_teacher(
         bio=payload.bio.strip(),
         preferred_language=payload.preferred_language,
         is_active=payload.is_active,
-        must_change_password=True,
+        must_change_password=False,
         created_by_admin=admin_user,
     )
     db.add(teacher)
@@ -523,7 +523,7 @@ def reset_admin_teacher_password(
         raise HTTPException(status_code=404, detail="Teacher account not found.")
 
     teacher.password_hash = hash_password(payload.new_password)
-    teacher.must_change_password = True
+    teacher.must_change_password = False
     _revoke_all_teacher_sessions(db, teacher.id)
 
     _record_audit(
@@ -531,13 +531,13 @@ def reset_admin_teacher_password(
         teacher_id=teacher.id,
         admin_username=str(admin.get("sub", "admin")),
         action="password_reset",
-        detail="Temporary password reset by administrator; active sessions revoked.",
+        detail="Password reset by administrator; active sessions revoked.",
     )
     db.commit()
     return {
         "status": "password_reset",
-        "must_change_password": True,
-        "message": "Temporary password updated and prior sessions revoked.",
+        "must_change_password": False,
+        "message": "Password reset successfully and prior sessions revoked.",
     }
 
 

@@ -78,6 +78,7 @@ class LiveSyncResponse(BaseModel):
     signals: list[LiveSignalOut] = Field(default_factory=list)
     last_signal_id: int = 0
     last_chat_id: int = 0
+    live_quiz: Any | None = None
 
 
 class TeacherStartLiveRequest(BaseModel):

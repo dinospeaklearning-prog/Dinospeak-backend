@@ -14,6 +14,7 @@ from app.api.v1.admin_study import router as admin_study_router
 from app.api.v1.admin_teachers import router as admin_teachers_router
 from app.api.v1.health import router as health_router
 from app.api.v1.live_classroom import router as live_classroom_router
+from app.api.v1.step6_academy import router as step6_academy_router
 from app.api.v1.student_adventure import router as student_adventure_router
 from app.api.v1.student_fun_zone import router as student_fun_zone_router
 from app.api.v1.student_games import router as student_games_router
@@ -45,6 +46,7 @@ api_v1_router.include_router(student_fun_zone_router)
 api_v1_router.include_router(academy_admin_router)
 api_v1_router.include_router(academy_student_router)
 api_v1_router.include_router(live_classroom_router)
+api_v1_router.include_router(step6_academy_router)
 api_v1_router.include_router(student_games_router)
 api_v1_router.include_router(student_modules_router)
 api_v1_router.include_router(teacher_router)

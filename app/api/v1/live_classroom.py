@@ -17,9 +17,11 @@ from app.models.academy import (
     AcademyLiveAttendance,
     AcademyLiveChatMessage,
     AcademyLiveParticipant,
+    AcademyLiveQuiz,
     AcademyLiveSession,
     AcademyLiveSignal,
 )
+from app.models.student import Student
 from app.models.teacher import AcademyClassHistory, TeacherAccount, TeacherClassAssignment
 from app.schemas.live_classroom import (
     AdminLiveMonitorClassItem,
@@ -42,6 +44,7 @@ from app.schemas.live_classroom import (
     TeacherStartLiveRequest,
 )
 from app.services.academy_service import atomic_unlock_academy_class
+from app.services.step6_service import recalculate_session_attendance, serialize_live_quiz_state
 
 IST_ZONE = ZoneInfo("Asia/Kolkata")
 MAX_TESTED_P2P_PARTICIPANTS = 12
@@ -136,6 +139,8 @@ def _auto_close_abandoned_sessions(db: Session, class_id: int | None = None) -> 
         for p in parts:
             p.is_online = False
             p.left_at = now
+        if cls is not None:
+            recalculate_session_attendance(db, sess, cls)
         db.add(
             AcademyLiveSignal(
                 session_id=sess.id,
@@ -258,6 +263,29 @@ def _serialize_session_and_sync(
     next_sig_cursor = max([last_signal_id] + [s.id for s in sig_rows])
     next_chat_cursor = max([last_chat_id] + [m.id for m in msg_rows])
 
+    active_lq = db.execute(
+        select(AcademyLiveQuiz)
+        .where(AcademyLiveQuiz.live_session_id == sess.id)
+        .order_by(AcademyLiveQuiz.id.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    live_quiz_out = None
+    if active_lq is not None:
+        is_tch = self_peer_id == sess.teacher_peer_id
+        st_id = int(self_row.user_id) if (self_row is not None and self_row.role == "student") else None
+        stu_lang = "en"
+        if st_id is not None:
+            stu_obj = db.get(Student, st_id)
+            if stu_obj and getattr(stu_obj, "language_mode", "en") == "ta":
+                stu_lang = "ta"
+        live_quiz_out = serialize_live_quiz_state(
+            db,
+            active_lq,
+            role="teacher" if is_tch else "student",
+            student_id=st_id,
+            lang=stu_lang,
+        ).model_dump(mode="json")
+
     return LiveSyncResponse(
         session=LiveSessionInfoOut(
             id=sess.id,
@@ -331,6 +359,7 @@ def _serialize_session_and_sync(
         ],
         last_signal_id=next_sig_cursor,
         last_chat_id=next_chat_cursor,
+        live_quiz=live_quiz_out,
     )
 
 
@@ -777,6 +806,22 @@ def _close_live_session_cleanly(
                 att.left_at = now
                 att.connected_seconds = int(p.total_connected_seconds)
 
+    # Finalize genuine attendance percentages & close any running live quiz cleanly
+    recalculate_session_attendance(db, sess, cls)
+    open_quizzes = list(
+        db.execute(
+            select(AcademyLiveQuiz).where(
+                AcademyLiveQuiz.live_session_id == sess.id,
+                AcademyLiveQuiz.status == "active",
+            )
+        ).scalars().all()
+    )
+    for lq in open_quizzes:
+        lq.status = "completed"
+        lq.ended_at = now
+        if lq.question_status == "active":
+            lq.question_status = "ended"
+
     # Clear noisy ICE/SDP signals for ended session and emit a clean class_ended broadcast
     db.execute(
         delete(AcademyLiveSignal).where(
@@ -1066,8 +1111,20 @@ def student_join_live_classroom(
         )
     ).scalar_one_or_none()
     if att is None:
-        db.add(AcademyLiveAttendance(student_id=sid, class_id=class_id, rejoin_count=0, connected_seconds=0))
+        db.add(
+            AcademyLiveAttendance(
+                student_id=sid,
+                class_id=class_id,
+                joined_at=now,
+                rejoin_count=0,
+                connected_seconds=0,
+                live_session_id=sess.id,
+            )
+        )
     else:
+        if att.joined_at is None:
+            att.joined_at = now
+        att.live_session_id = sess.id
         att.left_at = None
         att.rejoin_count = int(att.rejoin_count or 0) + 1
 
@@ -1210,9 +1267,13 @@ def student_leave_live_classroom(
             )
         ).scalar_one_or_none()
         if att is not None:
+            att.live_session_id = sess.id
             att.left_at = now
             att.hand_raised = False
-            att.connected_seconds = int(part.total_connected_seconds or 0)
+            att.connected_seconds = max(int(att.connected_seconds or 0), int(part.total_connected_seconds or 0))
+        cls_obj = db.get(AcademyClass, class_id)
+        if cls_obj is not None:
+            recalculate_session_attendance(db, sess, cls_obj)
         db.commit()
     return {"left": True}
 

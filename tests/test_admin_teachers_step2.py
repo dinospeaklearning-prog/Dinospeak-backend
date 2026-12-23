@@ -90,7 +90,7 @@ def test_admin_teacher_management_full_lifecycle_without_delete() -> None:
             cbody = created.json()
             tid = cbody["teacher"]["id"]
             assert cbody["teacher"]["eligible_classes"] == [6, 7, 8]
-            assert cbody["teacher"]["must_change_password"] is True
+            assert cbody["teacher"]["must_change_password"] is False
             assert "password_hash" not in str(cbody)
 
             # 3. Duplicate email & duplicate username rejected cleanly

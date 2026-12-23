@@ -55,40 +55,29 @@ def test_step3_admin_teacher_connection_and_sync() -> None:
             assert c.status_code == 201
             tid = c.json()["teacher"]["id"]
 
-            # 2. Teacher logs in via Email -> must_change_password == True
+            # 2. Teacher logs in directly via Email -> must_change_password == False (Admin-controlled passwords)
             l_email = client.post(
                 "/api/v1/teacher/login",
                 json={"identifier": S3_EMAIL, "password": "TempSync123", "remember_me": True},
             )
             assert l_email.status_code == 200
-            assert l_email.json()["teacher"]["must_change_password"] is True
+            assert l_email.json()["teacher"]["must_change_password"] is False
             assert l_email.json()["teacher"]["eligible_classes"] == [5, 6, 7]
             tok1 = l_email.json()["access_token"]
             thdr1 = {"Authorization": f"Bearer {tok1}"}
 
-            # 3. Teacher completes first-login password change -> must_change_password becomes False
-            bad_new = client.post(
-                "/api/v1/teacher/change-password",
-                headers=thdr1,
-                json={"current_password": "TempSync123", "new_password": "onlyletters"},
-            )
-            assert bad_new.status_code == 422
-
-            ok_new = client.post(
+            # 3. Teacher self-service password change endpoint is disabled (only Admin resets passwords)
+            self_chg = client.post(
                 "/api/v1/teacher/change-password",
                 headers=thdr1,
                 json={"current_password": "TempSync123", "new_password": "MyNewPass789"},
             )
-            assert ok_new.status_code == 200
+            assert self_chg.status_code == 404
 
-            me_after_pw = client.get("/api/v1/teacher/me", headers=thdr1)
-            assert me_after_pw.status_code == 200
-            assert me_after_pw.json()["must_change_password"] is False
-
-            # 4. Login via Username with new password & Remember Me persistent refresh
+            # 4. Login via Username with Admin-created password & Remember Me persistent refresh
             l_user = client.post(
                 "/api/v1/teacher/login",
-                json={"identifier": S3_USER, "password": "MyNewPass789", "remember_me": True},
+                json={"identifier": S3_USER, "password": "TempSync123", "remember_me": True},
             )
             assert l_user.status_code == 200
             tok2 = l_user.json()["access_token"]
@@ -138,7 +127,7 @@ def test_step3_admin_teacher_connection_and_sync() -> None:
                 json={"is_active": False},
             )
             assert client.get("/api/v1/teacher/dashboard", headers=thdr3).status_code == 401
-            assert client.post("/api/v1/teacher/login", json={"identifier": S3_USER, "password": "MyNewPass789"}).status_code == 401
+            assert client.post("/api/v1/teacher/login", json={"identifier": S3_USER, "password": "TempSync123"}).status_code == 401
 
             client.post(
                 f"/api/v1/admin/teachers/{tid}/toggle-status",
@@ -150,10 +139,10 @@ def test_step3_admin_teacher_connection_and_sync() -> None:
                 headers=ahdr,
                 json={"new_password": "ResetTemp999", "confirm_password": "ResetTemp999"},
             )
-            assert client.post("/api/v1/teacher/login", json={"identifier": S3_USER, "password": "MyNewPass789"}).status_code == 401
+            assert client.post("/api/v1/teacher/login", json={"identifier": S3_USER, "password": "TempSync123"}).status_code == 401
             l_rst = client.post("/api/v1/teacher/login", json={"identifier": S3_USER, "password": "ResetTemp999"})
             assert l_rst.status_code == 200
-            assert l_rst.json()["teacher"]["must_change_password"] is True
+            assert l_rst.json()["teacher"]["must_change_password"] is False
             tok_final = l_rst.json()["access_token"]
             assert client.post("/api/v1/teacher/logout", headers={"Authorization": f"Bearer {tok_final}"}).status_code == 200
             assert client.get("/api/v1/teacher/dashboard", headers={"Authorization": f"Bearer {tok_final}"}).status_code == 401

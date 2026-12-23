@@ -17,6 +17,7 @@ from app.models.academy import (
     AcademyClassEntitlement,
     AcademyLiveAttendance,
     AcademyLiveDoubt,
+    AcademyMediaBlob,
     AcademySubmission,
     AcademyVideoProgress,
     AcademyXpTransaction,
@@ -53,6 +54,7 @@ _ALLOWED_MATERIAL = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".pptx", ".ppt", 
 async def admin_upload_academy_media(
     file: UploadFile = File(...),
     media_type: str = Query(default="thumb", pattern="^(video|thumb|material)$"),
+    db: Session = Depends(get_db),
     _: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, str]:
     raw_name = Path(file.filename or "upload").name
@@ -96,6 +98,19 @@ async def admin_upload_academy_media(
     dest_dir.mkdir(parents=True, exist_ok=True)
     saved_name = f"acad_{media_type}_{uuid.uuid4().hex[:12]}{ext}"
     (dest_dir / saved_name).write_bytes(content)
+    if len(content) <= 25 * 1024 * 1024:
+        default_mime = (
+            "video/webm" if ext == ".webm" else "video/mp4" if ext == ".mp4" else "application/pdf" if ext == ".pdf" else "image/png"
+        )
+        db.add(
+            AcademyMediaBlob(
+                storage_key=saved_name,
+                mime_type=(file.content_type or default_mime).split(";")[0].strip(),
+                content_bytes=content,
+                size_bytes=len(content),
+            )
+        )
+        db.commit()
     url = saved_name if media_type == "video" else f"{url_prefix}/{saved_name}"
     size_kb = max(1, round(len(content) / 1024))
     size_label = f"{round(size_kb / 1024, 1)} MB" if size_kb >= 1024 else f"{size_kb} KB"
@@ -356,6 +371,8 @@ def admin_preview_video_token(
     row = db.get(AcademyClass, class_id)
     if row is None or not row.video_url:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Video not found.")
+    if row.video_url.startswith(("http://", "https://")):
+        return {"stream_url": row.video_url}
     tok = create_video_stream_token(int(admin.get("admin_id", 1)), class_id, role="admin")
     return {"stream_url": f"/academy/media/video/{class_id}/stream?token={tok}"}
 

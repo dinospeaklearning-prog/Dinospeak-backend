@@ -19,7 +19,7 @@ from fastapi import (
     WebSocketDisconnect,
     status,
 )
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
@@ -35,6 +35,7 @@ from app.models.academy import (
     AcademyLiveDoubt,
     AcademyLiveParticipant,
     AcademyLiveSession,
+    AcademyMediaBlob,
     AcademySubmission,
     AcademyVideoProgress,
     AcademyXpTransaction,
@@ -239,7 +240,12 @@ def get_academy_landing(
         [c for c in filtered if c.class_type == "live" and c.status != "cancelled"],
         key=lambda x: (0 if x.status == "live" else 1 if x.status in ("scheduled", "published") else 2, x.scheduled_at.isoformat() if x.scheduled_at else "9999"),
     )
-    recorded_classes = [c for c in filtered if c.class_type == "recorded"]
+    recorded_classes = [
+        c
+        for c in filtered
+        if c.class_type == "recorded"
+        and c.status not in ("draft", "pending_review", "rejected", "archived", "cancelled")
+    ]
     continue_watching = [
         c for c in all_out if c.class_type == "recorded" and 0 < c.watch_progress_percent < 100
     ]
@@ -419,7 +425,12 @@ def get_protected_video_token(
 ) -> AcademyVideoTokenResponse:
     sid, cls, _ = _student_ctx(student)
     cls_obj = db.get(AcademyClass, class_id)
-    if cls_obj is None or not cls_obj.is_published or cls_obj.class_level != cls:
+    if (
+        cls_obj is None
+        or not cls_obj.is_published
+        or cls_obj.class_level != cls
+        or cls_obj.status in ("draft", "pending_review", "rejected", "archived", "cancelled")
+    ):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Class video not found.")
     if not cls_obj.video_url:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No video uploaded for this class.")
@@ -450,6 +461,12 @@ def get_protected_video_token(
             AcademyVideoProgress.class_id == class_id,
         )
     ).scalar_one_or_none()
+
+    if cls_obj.video_url.startswith(("http://", "https://")):
+        return AcademyVideoTokenResponse(
+            stream_url=cls_obj.video_url,
+            last_position_sec=vp.last_position_sec if vp else 0.0,
+        )
 
     tok = create_video_stream_token(sid, class_id, role="student")
     return AcademyVideoTokenResponse(
@@ -583,7 +600,7 @@ def stream_protected_video(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Video not found.")
 
     if claims.get("role") == "student":
-        if not cls_obj.is_published:
+        if not cls_obj.is_published or cls_obj.status in ("draft", "pending_review", "rejected", "archived", "cancelled"):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Video not found.")
         sid = int(claims["sid"])
         stu_row = db.get(Student, sid)
@@ -601,21 +618,26 @@ def stream_protected_video(
 
     raw_name = Path(cls_obj.video_url).name
     video_path = (ACADEMY_VIDEOS_DIR / raw_name).resolve()
-    if not str(video_path).startswith(str(ACADEMY_VIDEOS_DIR)) or not video_path.exists():
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Video file missing on server.")
-
-    file_size = video_path.stat().st_size
-    media_type = "video/webm" if video_path.suffix.lower() == ".webm" else "video/mp4"
-
     eff_range = range_header or request.headers.get("range")
-    if eff_range:
+
+    def _parse_range(total_len: int) -> tuple[int, int] | None:
+        if not eff_range:
+            return None
         m = re.match(r"bytes=(\d+)-(\d*)", eff_range.strip())
-        if m:
-            start = int(m.group(1))
-            end = int(m.group(2)) if m.group(2) else min(file_size - 1, start + 1024 * 1024 - 1)
-            if start >= file_size or end < start:
-                raise HTTPException(status_code=416, detail="Requested range not satisfiable.")
-            end = min(end, file_size - 1)
+        if not m:
+            return None
+        start = int(m.group(1))
+        end = int(m.group(2)) if m.group(2) else min(total_len - 1, start + 1024 * 1024 - 1)
+        if start >= total_len or end < start:
+            raise HTTPException(status_code=416, detail="Requested range not satisfiable.")
+        return start, min(end, total_len - 1)
+
+    if str(video_path).startswith(str(ACADEMY_VIDEOS_DIR)) and video_path.exists():
+        file_size = video_path.stat().st_size
+        media_type = "video/webm" if video_path.suffix.lower() == ".webm" else "video/mp4"
+        rng = _parse_range(file_size)
+        if rng:
+            start, end = rng
             chunk_len = (end - start) + 1
 
             def _iter_range():
@@ -636,17 +658,50 @@ def stream_protected_video(
                 "Cache-Control": "private, no-store",
             }
             return StreamingResponse(_iter_range(), status_code=206, media_type=media_type, headers=headers)
+        return FileResponse(
+            video_path,
+            media_type=media_type,
+            headers={"Accept-Ranges": "bytes", "Cache-Control": "private, no-store"},
+        )
 
-    return FileResponse(
-        video_path,
+    blob = db.execute(
+        select(AcademyMediaBlob).where(AcademyMediaBlob.storage_key == raw_name)
+    ).scalar_one_or_none()
+    if blob is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Video file missing on server.")
+
+    raw_bytes = bytes(blob.content_bytes or b"")
+    file_size = len(raw_bytes)
+    media_type = blob.mime_type or ("video/webm" if raw_name.lower().endswith(".webm") else "video/mp4")
+    rng = _parse_range(file_size)
+    if rng:
+        start, end = rng
+        slice_bytes = raw_bytes[start : end + 1]
+        return Response(
+            content=slice_bytes,
+            status_code=206,
+            media_type=media_type,
+            headers={
+                "Content-Range": f"bytes {start}-{end}/{file_size}",
+                "Accept-Ranges": "bytes",
+                "Content-Length": str(len(slice_bytes)),
+                "Cache-Control": "private, no-store",
+            },
+        )
+    return Response(
+        content=raw_bytes,
         media_type=media_type,
-        headers={"Accept-Ranges": "bytes", "Cache-Control": "private, no-store"},
+        headers={
+            "Accept-Ranges": "bytes",
+            "Content-Length": str(file_size),
+            "Cache-Control": "private, no-store",
+        },
     )
 
 
 @router.get("/academy/assets/{kind}/{filename}")
-def get_academy_asset(kind: str, filename: str):
-    """Serve uploaded Academy thumbnails and material PDFs cleanly with traversal defense."""
+def get_academy_asset(kind: str, filename: str, db: Session = Depends(get_db)):
+    """Serve uploaded Academy thumbnails and material PDFs cleanly with traversal defense + DB blob fallback."""
     safe = Path(filename).name
     if not safe or safe != filename or ".." in safe:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Asset not found.")
@@ -654,9 +709,18 @@ def get_academy_asset(kind: str, filename: str):
     if base_dir is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invalid asset bucket.")
     target = (base_dir / safe).resolve()
-    if not str(target).startswith(str(base_dir)) or not target.exists():
+    if str(target).startswith(str(base_dir)) and target.exists():
+        return FileResponse(target, headers={"Cache-Control": "public, max-age=3600"})
+    blob = db.execute(
+        select(AcademyMediaBlob).where(AcademyMediaBlob.storage_key == safe)
+    ).scalar_one_or_none()
+    if blob is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Asset not found.")
-    return FileResponse(target, headers={"Cache-Control": "public, max-age=3600"})
+    return Response(
+        content=bytes(blob.content_bytes or b""),
+        media_type=blob.mime_type or "application/octet-stream",
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
 
 
 # ── LIVE CLASS DOUBTS + WEBRTC SIGNALING ─────────────────────────────────────

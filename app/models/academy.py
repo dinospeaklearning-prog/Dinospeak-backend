@@ -10,6 +10,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
+    LargeBinary,
     SmallInteger,
     String,
     Text,
@@ -44,9 +45,13 @@ class AcademyClass(Base):
     description: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     tamil_description: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     teacher_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    teacher_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("teacher_accounts.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     language: Mapped[str] = mapped_column(String(16), nullable=False, server_default="en")
     thumbnail_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     video_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    rejection_reason: Mapped[str | None] = mapped_column(String(300), nullable=True)
     materials_json: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, server_default="[]")
     scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     end_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -145,6 +150,13 @@ class AcademyLiveAttendance(Base):
     attended_minutes: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
     rejoin_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     connected_seconds: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    live_session_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("academy_live_sessions.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    class_duration_sec: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    attendance_percent: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default="0")
+    attendance_status: Mapped[str] = mapped_column(String(24), nullable=False, server_default="absent")
+    is_late: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
 
 
 class AcademyLiveDoubt(Base):
@@ -176,18 +188,26 @@ class AcademyAssignment(Base):
     academy_class_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("academy_classes.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    teacher_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("teacher_accounts.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     kind: Mapped[str] = mapped_column(String(20), nullable=False, index=True)  # 'homework' | 'quiz'
     class_level: Mapped[int] = mapped_column(SmallInteger, nullable=False, index=True)
+    board: Mapped[str] = mapped_column(String(80), nullable=False, server_default="All Boards")
     subject: Mapped[str] = mapped_column(String(60), nullable=False, index=True)
     chapter: Mapped[str] = mapped_column(String(120), nullable=False, server_default="")
+    topic: Mapped[str] = mapped_column(String(140), nullable=False, server_default="")
     title: Mapped[str] = mapped_column(String(180), nullable=False)
     tamil_title: Mapped[str] = mapped_column(String(200), nullable=False, server_default="")
     instructions: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     due_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     max_marks: Mapped[int] = mapped_column(Integer, nullable=False, server_default="10")
+    points_per_question: Mapped[int] = mapped_column(Integer, nullable=False, server_default="10")
+    time_limit_sec: Mapped[int] = mapped_column(Integer, nullable=False, server_default="30")
     xp_reward: Mapped[int] = mapped_column(Integer, nullable=False, server_default="40")
     attachment_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     questions_json: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, server_default="[]")
+    status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="published")  # draft | published
     is_published: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false", index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
@@ -321,3 +341,88 @@ class AcademyLiveSignal(Base):
     signal_type: Mapped[str] = mapped_column(String(40), nullable=False)
     payload_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, server_default="{}")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class AcademyMediaBlob(Base):
+    """Serverless-durable storage for uploaded Academy recorded videos & thumbnails."""
+
+    __tablename__ = "academy_media_blobs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    storage_key: Mapped[str] = mapped_column(String(255), nullable=False, unique=True, index=True)
+    mime_type: Mapped[str] = mapped_column(String(80), nullable=False)
+    content_bytes: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class AcademyAttendancePolicy(Base):
+    """Admin-configurable attendance calculation thresholds for Dino Academy live classes."""
+
+    __tablename__ = "academy_attendance_policies"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    present_min_percent: Mapped[int] = mapped_column(Integer, nullable=False, server_default="75")
+    late_join_grace_minutes: Mapped[int] = mapped_column(Integer, nullable=False, server_default="10")
+    min_duration_minutes: Mapped[int] = mapped_column(Integer, nullable=False, server_default="5")
+    updated_by_admin: Mapped[str] = mapped_column(String(80), nullable=False, server_default="system")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+class AcademyLiveQuiz(Base):
+    """Server-authoritative Live Quiz launched inside an active Live Classroom session."""
+
+    __tablename__ = "academy_live_quizzes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    live_session_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("academy_live_sessions.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    class_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("academy_classes.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    assignment_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("academy_assignments.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    teacher_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("teacher_accounts.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    title: Mapped[str] = mapped_column(String(180), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="active", index=True)  # active | completed
+    current_question_index: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    question_status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="idle")  # idle | active | revealed | ended
+    question_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    question_deadline_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    question_duration_sec: Mapped[int] = mapped_column(Integer, nullable=False, server_default="30")
+    questions_snapshot_json: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, server_default="[]")
+    launched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AcademyLiveQuizResponse(Base):
+    """Single-submission server-scored student answer to a Live Quiz question."""
+
+    __tablename__ = "academy_live_quiz_responses"
+    __table_args__ = (
+        UniqueConstraint("live_quiz_id", "question_index", "student_id", name="uq_live_quiz_q_student"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    live_quiz_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("academy_live_quizzes.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    class_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("academy_classes.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    question_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    student_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("students.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    student_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    selected_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    is_correct: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    points_earned: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    response_ms: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
