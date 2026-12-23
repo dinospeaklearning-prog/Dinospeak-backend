@@ -7,7 +7,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import FileResponse, StreamingResponse
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_runtime_storage_root
@@ -59,6 +59,7 @@ from app.services.cartoon_video_generator import (
 from app.services.fun_zone_seed import ensure_fun_zone_seeded
 from app.services.games_service import sync_student_rewards_and_progress
 from app.services.melody_generator import MELODY_STORAGE_DIR, ensure_rhyme_melody_wav
+from app.services.youtube_utils import rhyme_to_out, story_to_summary_out
 
 router = APIRouter(prefix="/student/fun-zone", tags=["student-fun-zone"])
 
@@ -698,20 +699,34 @@ def complete_tracing_item(
 @router.get("/stories", response_model=list[StorySummaryOut])
 def list_fun_stories(
     category: str | None = Query(default=None),
+    language: str | None = Query(default=None),
+    q: str | None = Query(default=None),
     db: Session = Depends(get_db),
     student: dict[str, Any] = Depends(require_student),
 ) -> list[StorySummaryOut]:
     ensure_fun_zone_seeded(db)
     sid, cls = _student_ctx(student)
 
-    q = select(FunStory).where(
+    stmt = select(FunStory).where(
         FunStory.is_published.is_(True),
         FunStory.class_min <= cls,
         FunStory.class_max >= cls,
     )
     if category and category != "all":
-        q = q.where(FunStory.category == category)
-    stories = db.execute(q.order_by(FunStory.sort_order.asc(), FunStory.id.asc())).scalars().all()
+        stmt = stmt.where(FunStory.category == category)
+    if language and language in ("en", "ta"):
+        stmt = stmt.where(FunStory.language_mode == language)
+    if q and q.strip():
+        pat = f"%{q.strip()}%"
+        stmt = stmt.where(
+            or_(
+                FunStory.title_en.ilike(pat),
+                FunStory.title_ta.ilike(pat),
+                FunStory.description.ilike(pat),
+                FunStory.category.ilike(pat),
+            )
+        )
+    stories = db.execute(stmt.order_by(FunStory.sort_order.asc(), FunStory.id.asc())).scalars().all()
 
     page_counts = dict(
         db.execute(
@@ -725,35 +740,15 @@ def list_fun_stories(
         ).scalars().all()
     }
 
-    out: list[StorySummaryOut] = []
-    for st in stories:
-        pr = prog_by_story.get(st.id)
-        out.append(
-            StorySummaryOut(
-                id=st.id,
-                code=st.code,
-                category=st.category,
-                title_en=st.title_en,
-                title_ta=st.title_ta,
-                cover_key=st.cover_key,
-                cover_image_url=st.cover_image_url,
-                video_url=st.video_url or f"/student/fun-zone/media/story_cartoon/{st.code}.mp4",
-                has_real_cartoon_video=bool(st.video_url),
-                subtitles_vtt=st.subtitles_vtt,
-                moral_en=st.moral_en,
-                moral_ta=st.moral_ta,
-                language_mode=st.language_mode,
-                class_min=st.class_min,
-                class_max=st.class_max,
-                is_published=st.is_published,
-                page_count=int(page_counts.get(st.id, 0)),
-                last_page_number=pr.last_page_number if pr else 1,
-                read_completed=bool(pr and pr.read_completed),
-                quiz_completed=bool(pr and pr.quiz_completed),
-                quiz_score_percent=pr.quiz_score_percent if pr else 0,
-            )
+    return [
+        story_to_summary_out(
+            st,
+            page_count=int(page_counts.get(st.id, 0)),
+            pr=prog_by_story.get(st.id),
+            effective_video_url=st.video_url or f"/student/fun-zone/media/story_cartoon/{st.code}.mp4",
         )
-    return out
+        for st in stories
+    ]
 
 
 @router.get("/stories/{story_id}", response_model=StoryDetailResponse)
@@ -813,28 +808,12 @@ def get_fun_story_detail(
             effective_vtt = "\n".join(vtt_lines)
 
     return StoryDetailResponse(
-        story=StorySummaryOut(
-            id=st.id,
-            code=st.code,
-            category=st.category,
-            title_en=st.title_en,
-            title_ta=st.title_ta,
-            cover_key=st.cover_key,
-            cover_image_url=st.cover_image_url,
-            video_url=effective_video_url,
-            has_real_cartoon_video=bool(st.video_url),
-            subtitles_vtt=effective_vtt,
-            moral_en=st.moral_en,
-            moral_ta=st.moral_ta,
-            language_mode=st.language_mode,
-            class_min=st.class_min,
-            class_max=st.class_max,
-            is_published=st.is_published,
+        story=story_to_summary_out(
+            st,
             page_count=len(pages),
-            last_page_number=pr.last_page_number if pr else 1,
-            read_completed=bool(pr and pr.read_completed),
-            quiz_completed=bool(pr and pr.quiz_completed),
-            quiz_score_percent=pr.quiz_score_percent if pr else 0,
+            pr=pr,
+            effective_video_url=effective_video_url,
+            effective_vtt=effective_vtt,
         ),
         pages=[
             StoryPageOut(
@@ -1016,23 +995,34 @@ def submit_story_quiz(
 def list_fun_rhymes(
     category: str | None = Query(default=None),
     language: str | None = Query(default=None),
+    q: str | None = Query(default=None),
     db: Session = Depends(get_db),
     student: dict[str, Any] = Depends(require_student),
 ) -> RhymeListResponse:
     ensure_fun_zone_seeded(db)
     sid, cls = _student_ctx(student)
 
-    q = select(FunRhyme).where(
+    stmt = select(FunRhyme).where(
         FunRhyme.is_published.is_(True),
         FunRhyme.class_min <= cls,
         FunRhyme.class_max >= cls,
     )
     if category and category != "all":
-        q = q.where(FunRhyme.category == category)
+        stmt = stmt.where(FunRhyme.category == category)
     if language and language in ("en", "ta"):
-        q = q.where(FunRhyme.language == language)
+        stmt = stmt.where(FunRhyme.language == language)
+    if q and q.strip():
+        pat = f"%{q.strip()}%"
+        stmt = stmt.where(
+            or_(
+                FunRhyme.title.ilike(pat),
+                FunRhyme.tamil_title.ilike(pat),
+                FunRhyme.description.ilike(pat),
+                FunRhyme.category.ilike(pat),
+            )
+        )
 
-    rhymes = db.execute(q.order_by(FunRhyme.sort_order.asc(), FunRhyme.id.asc())).scalars().all()
+    rhymes = db.execute(stmt.order_by(FunRhyme.sort_order.asc(), FunRhyme.id.asc())).scalars().all()
     prog_by_id = {
         p.rhyme_id: p
         for p in db.execute(
@@ -1047,27 +1037,10 @@ def list_fun_rhymes(
         if pr and pr.listened_completed:
             completed_cnt += 1
         out.append(
-            RhymeOut(
-                id=rh.id,
-                code=rh.code,
-                category=rh.category,
-                language=rh.language,
-                title=rh.title,
-                tamil_title=rh.tamil_title,
-                illustration_key=rh.illustration_key,
-                illustration_image_url=rh.illustration_image_url,
-                audio_url=rh.audio_url,
-                video_url=rh.video_url or f"/student/fun-zone/media/rhyme_cartoon/{rh.code}.mp4",
-                has_vocal_track=rh.has_vocal_track,
-                has_real_cartoon_video=bool(rh.video_url),
-                duration_seconds=rh.duration_seconds,
-                lyrics_timed_json=list(rh.lyrics_timed_json or []),
-                class_min=rh.class_min,
-                class_max=rh.class_max,
-                is_published=rh.is_published,
-                listened_completed=bool(pr and pr.listened_completed),
-                sing_along_completed=bool(pr and pr.sing_along_completed),
-                play_count=pr.play_count if pr else 0,
+            rhyme_to_out(
+                rh,
+                pr=pr,
+                effective_video_url=rh.video_url or f"/student/fun-zone/media/rhyme_cartoon/{rh.code}.mp4",
             )
         )
 

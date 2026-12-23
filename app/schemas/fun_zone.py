@@ -130,10 +130,14 @@ class StorySummaryOut(BaseModel):
     category: str
     title_en: str
     title_ta: str
+    description: str = ""
     cover_key: str
     cover_image_url: str | None = None
+    thumbnail_url: str | None = None
     video_url: str | None = None
+    youtube_video_id: str | None = None
     has_real_cartoon_video: bool = False
+    duration_seconds: int = 0
     subtitles_vtt: str | None = None
     moral_en: str
     moral_ta: str
@@ -201,10 +205,13 @@ class RhymeOut(BaseModel):
     language: str
     title: str
     tamil_title: str
+    description: str = ""
     illustration_key: str
     illustration_image_url: str | None = None
+    thumbnail_url: str | None = None
     audio_url: str | None = None
     video_url: str | None = None
+    youtube_video_id: str | None = None
     has_vocal_track: bool = False
     has_real_cartoon_video: bool = False
     duration_seconds: float
@@ -286,14 +293,16 @@ class AdminStoryUpsertRequest(BaseModel):
     category: str = Field(min_length=2, max_length=32)
     title_en: str = Field(min_length=2, max_length=160)
     title_ta: str = Field(min_length=1, max_length=200)
+    description: str = ""
     cover_key: str = "kind_dino"
     cover_image_url: str | None = None
     video_url: str | None = None
+    duration_seconds: int = Field(default=180, ge=0, le=3600)
     has_real_cartoon_video: bool = False
     subtitles_vtt: str | None = None
     moral_en: str = ""
     moral_ta: str = ""
-    language_mode: str = "both"
+    language_mode: str = Field(default="en", pattern="^(en|ta|both)$")
     class_min: int = Field(default=1, ge=1, le=12)
     class_max: int = Field(default=12, ge=1, le=12)
     is_published: bool = True
@@ -307,13 +316,14 @@ class AdminRhymeUpsertRequest(BaseModel):
     language: str = Field(default="en", pattern="^(en|ta)$")
     title: str = Field(min_length=2, max_length=160)
     tamil_title: str = ""
+    description: str = ""
     illustration_key: str = "abc_song"
     illustration_image_url: str | None = None
     audio_url: str | None = None
     video_url: str | None = None
     has_vocal_track: bool = False
     has_real_cartoon_video: bool = False
-    duration_seconds: float = Field(default=28.0, ge=5.0, le=600.0)
+    duration_seconds: float = Field(default=120.0, ge=5.0, le=3600.0)
     lyrics_timed_json: list[dict[str, Any]] = Field(default_factory=list)
     class_min: int = Field(default=1, ge=1, le=12)
     class_max: int = Field(default=12, ge=1, le=12)

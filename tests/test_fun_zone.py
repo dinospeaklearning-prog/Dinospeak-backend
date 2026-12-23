@@ -113,22 +113,19 @@ def test_stories_quiz_rhymes_melody_and_admin_auth() -> None:
     st_a = _register_test_student(client, cls=5)
     hdr_a = {"Authorization": f"Bearer {st_a['access_token']}"}
 
-    stories_res = client.get("/api/v1/student/fun-zone/stories", headers=hdr_a)
+    stories_res = client.get("/api/v1/student/fun-zone/stories?language=en", headers=hdr_a)
     assert stories_res.status_code == 200
     stories = stories_res.json()
-    assert len(stories) >= 20
+    assert len(stories) >= 10
     first_id = stories[0]["id"]
 
     detail = client.get(f"/api/v1/student/fun-zone/stories/{first_id}", headers=hdr_a)
     assert detail.status_code == 200
-    assert len(detail.json()["pages"]) >= 4
     story_meta = detail.json()["story"]
-    assert story_meta["video_url"] and "story_cartoon" in story_meta["video_url"]
-    assert story_meta["subtitles_vtt"] and "WEBVTT" in story_meta["subtitles_vtt"]
-    story_range = client.get(f"/api/v1{story_meta['video_url']}", headers={"Range": "bytes=0-1023"})
-    assert story_range.status_code == 206
-    assert len(story_range.content) == 1024
-    assert b"ftyp" in story_range.content[:32]
+    assert story_meta["youtube_video_id"]
+    assert story_meta["thumbnail_url"] and "i.ytimg.com" in story_meta["thumbnail_url"]
+    assert story_meta["language_mode"] == "en"
+    assert len(detail.json()["quiz_questions"]) >= 5
     correct_indices = [q["correct_index"] for q in detail.json()["quiz_questions"]]
 
     qres = client.post(
@@ -142,15 +139,13 @@ def test_stories_quiz_rhymes_melody_and_admin_auth() -> None:
 
     rh_res = client.get("/api/v1/student/fun-zone/rhymes?language=ta", headers=hdr_a)
     assert rh_res.status_code == 200
-    assert len(rh_res.json()["rhymes"]) >= 6
+    assert len(rh_res.json()["rhymes"]) >= 10
     rh0 = rh_res.json()["rhymes"][0]
-    assert rh0["has_vocal_track"] is False
-    assert rh0["video_url"] and "rhyme_cartoon" in rh0["video_url"]
-    rhyme_range = client.get(f"/api/v1{rh0['video_url']}", headers={"Range": "bytes=0-1023"})
-    assert rhyme_range.status_code == 206
-    assert b"ftyp" in rhyme_range.content[:32]
-    wav_url = rh0["audio_url"]
-    wav_resp = client.get(f"/api/v1{wav_url}")
+    assert rh0["youtube_video_id"]
+    assert rh0["language"] == "ta"
+    assert rh0["thumbnail_url"] and "i.ytimg.com" in rh0["thumbnail_url"]
+
+    wav_resp = client.get("/api/v1/student/fun-zone/media/melody/rhyme_abc_song.wav")
     assert wav_resp.status_code == 200
     assert wav_resp.content[:4] == b"RIFF"
 

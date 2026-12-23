@@ -5,7 +5,7 @@ import mimetypes
 from typing import Any
 import uuid
 
-from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -36,6 +36,14 @@ from app.schemas.fun_zone import (
     TracingItemOut,
 )
 from app.services.fun_zone_seed import ensure_fun_zone_seeded
+from app.services.youtube_utils import (
+    extract_youtube_video_id,
+    normalize_fun_video_url,
+    probe_youtube_oembed,
+    rhyme_to_out,
+    story_to_summary_out,
+    youtube_thumbnail_url,
+)
 
 router = APIRouter(prefix="/admin/fun-zone", tags=["admin-fun-zone"])
 
@@ -340,6 +348,28 @@ def admin_update_tracing(
 # ── Stories & Quizzes ────────────────────────────────────────────────────────
 
 
+@router.get("/youtube-preview")
+def admin_youtube_preview(
+    url: str = Query(..., min_length=5),
+    _: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    vid = extract_youtube_video_id(url)
+    if not vid:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid YouTube URL. Supported: youtube.com/watch?v=..., youtu.be/..., /embed/..., /shorts/...",
+        )
+    meta = probe_youtube_oembed(vid)
+    return {
+        "video_id": vid,
+        "canonical_url": f"https://www.youtube.com/watch?v={vid}",
+        "thumbnail_url": youtube_thumbnail_url(vid),
+        "title": (meta or {}).get("title") or "",
+        "author_name": (meta or {}).get("author_name") or "",
+        "oembed_verified": meta is not None,
+    }
+
+
 @router.get("/stories", response_model=list[StorySummaryOut])
 def admin_list_stories(
     db: Session = Depends(get_db),
@@ -351,27 +381,7 @@ def admin_list_stories(
         r.id: db.query(FunStoryPage).filter(FunStoryPage.story_id == r.id).count()
         for r in rows
     }
-    return [
-        StorySummaryOut(
-            id=r.id,
-            code=r.code,
-            category=r.category,
-            title_en=r.title_en,
-            title_ta=r.title_ta,
-            cover_key=r.cover_key,
-            cover_image_url=r.cover_image_url,
-            video_url=r.video_url,
-            subtitles_vtt=r.subtitles_vtt,
-            moral_en=r.moral_en,
-            moral_ta=r.moral_ta,
-            language_mode=r.language_mode,
-            class_min=r.class_min,
-            class_max=r.class_max,
-            is_published=r.is_published,
-            page_count=pages_cnt.get(r.id, 0),
-        )
-        for r in rows
-    ]
+    return [story_to_summary_out(r, page_count=pages_cnt.get(r.id, 0)) for r in rows]
 
 
 @router.get("/stories/{story_id}", response_model=StoryDetailResponse)
@@ -392,24 +402,7 @@ def admin_get_story(
         .order_by(FunStoryQuizQuestion.question_order.asc())
     ).scalars().all()
     return StoryDetailResponse(
-        story=StorySummaryOut(
-            id=st.id,
-            code=st.code,
-            category=st.category,
-            title_en=st.title_en,
-            title_ta=st.title_ta,
-            cover_key=st.cover_key,
-            cover_image_url=st.cover_image_url,
-            video_url=st.video_url,
-            subtitles_vtt=st.subtitles_vtt,
-            moral_en=st.moral_en,
-            moral_ta=st.moral_ta,
-            language_mode=st.language_mode,
-            class_min=st.class_min,
-            class_max=st.class_max,
-            is_published=st.is_published,
-            page_count=len(pages),
-        ),
+        story=story_to_summary_out(st, page_count=len(pages)),
         pages=[
             StoryPageOut(
                 id=p.id,
@@ -446,18 +439,27 @@ def admin_create_story(
     db: Session = Depends(get_db),
     _: dict[str, Any] = Depends(require_admin),
 ) -> StorySummaryOut:
-    code = (payload.code or f"story_{uuid.uuid4().hex[:10]}").strip()
+    try:
+        norm_video = normalize_fun_video_url(payload.video_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    yt_id = extract_youtube_video_id(norm_video)
+    cover_img = (payload.cover_image_url or "").strip() or youtube_thumbnail_url(yt_id)
+
+    code = (payload.code or f"yt_{payload.language_mode}_story_{uuid.uuid4().hex[:8]}").strip()
     st = FunStory(
         code=code,
         category=payload.category.strip().lower(),
         title_en=payload.title_en.strip(),
-        title_ta=payload.title_ta.strip(),
+        title_ta=payload.title_ta.strip() or payload.title_en.strip(),
+        description=payload.description.strip(),
         cover_key=payload.cover_key.strip() or "kind_dino",
-        cover_image_url=payload.cover_image_url,
-        video_url=payload.video_url,
+        cover_image_url=cover_img,
+        video_url=norm_video,
+        duration_seconds=payload.duration_seconds,
         subtitles_vtt=payload.subtitles_vtt,
         moral_en=payload.moral_en.strip(),
-        moral_ta=payload.moral_ta.strip(),
+        moral_ta=payload.moral_ta.strip() or payload.moral_en.strip(),
         language_mode=payload.language_mode,
         class_min=payload.class_min,
         class_max=max(payload.class_min, payload.class_max),
@@ -494,24 +496,7 @@ def admin_create_story(
         )
     db.commit()
     db.refresh(st)
-    return StorySummaryOut(
-        id=st.id,
-        code=st.code,
-        category=st.category,
-        title_en=st.title_en,
-        title_ta=st.title_ta,
-        cover_key=st.cover_key,
-        cover_image_url=st.cover_image_url,
-        video_url=st.video_url,
-        subtitles_vtt=st.subtitles_vtt,
-        moral_en=st.moral_en,
-        moral_ta=st.moral_ta,
-        language_mode=st.language_mode,
-        class_min=st.class_min,
-        class_max=st.class_max,
-        is_published=st.is_published,
-        page_count=len(payload.pages),
-    )
+    return story_to_summary_out(st, page_count=len(payload.pages))
 
 
 @router.patch("/stories/{story_id}", response_model=StorySummaryOut)
@@ -524,36 +509,48 @@ def admin_update_story(
     st = db.get(FunStory, story_id)
     if st is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Story not found.")
-    for field in ("title_en", "title_ta", "category", "moral_en", "moral_ta", "cover_key", "cover_image_url", "video_url", "subtitles_vtt", "language_mode"):
+    if "video_url" in payload and payload["video_url"] is not None:
+        try:
+            norm_video = normalize_fun_video_url(str(payload["video_url"]))
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        st.video_url = norm_video
+        yt_id = extract_youtube_video_id(norm_video)
+        if yt_id and not payload.get("cover_image_url"):
+            st.cover_image_url = youtube_thumbnail_url(yt_id)
+    for field in ("title_en", "title_ta", "description", "category", "moral_en", "moral_ta", "cover_key", "cover_image_url", "subtitles_vtt", "language_mode"):
         if field in payload and payload[field] is not None:
             setattr(st, field, str(payload[field]).strip())
+    if "duration_seconds" in payload and payload["duration_seconds"] is not None:
+        st.duration_seconds = max(0, int(payload["duration_seconds"]))
     if "class_min" in payload and payload["class_min"] is not None:
         st.class_min = max(1, min(12, int(payload["class_min"])))
     if "class_max" in payload and payload["class_max"] is not None:
         st.class_max = max(st.class_min, min(12, int(payload["class_max"])))
     if "is_published" in payload and payload["is_published"] is not None:
         st.is_published = bool(payload["is_published"])
+    if "quiz_questions" in payload and isinstance(payload["quiz_questions"], list):
+        db.query(FunStoryQuizQuestion).filter(FunStoryQuizQuestion.story_id == st.id).delete()
+        for q_idx, q in enumerate(payload["quiz_questions"], start=1):
+            opts_en = list(q.get("options_en_json") or [])
+            opts_ta = list(q.get("options_ta_json") or opts_en)
+            db.add(
+                FunStoryQuizQuestion(
+                    story_id=st.id,
+                    question_order=int(q.get("question_order") or q_idx),
+                    question_en=str(q.get("question_en") or "").strip(),
+                    question_ta=str(q.get("question_ta") or q.get("question_en") or "").strip(),
+                    options_en_json=opts_en,
+                    options_ta_json=opts_ta,
+                    correct_index=max(0, min(max(0, len(opts_en) - 1), int(q.get("correct_index") or 0))),
+                    explanation_en=str(q.get("explanation_en") or "").strip(),
+                    explanation_ta=str(q.get("explanation_ta") or q.get("explanation_en") or "").strip(),
+                )
+            )
     db.commit()
     db.refresh(st)
     pc = db.query(FunStoryPage).filter(FunStoryPage.story_id == st.id).count()
-    return StorySummaryOut(
-        id=st.id,
-        code=st.code,
-        category=st.category,
-        title_en=st.title_en,
-        title_ta=st.title_ta,
-        cover_key=st.cover_key,
-        cover_image_url=st.cover_image_url,
-        video_url=st.video_url,
-        subtitles_vtt=st.subtitles_vtt,
-        moral_en=st.moral_en,
-        moral_ta=st.moral_ta,
-        language_mode=st.language_mode,
-        class_min=st.class_min,
-        class_max=st.class_max,
-        is_published=st.is_published,
-        page_count=pc,
-    )
+    return story_to_summary_out(st, page_count=pc)
 
 
 # ── Rhymes ───────────────────────────────────────────────────────────────────
@@ -566,27 +563,7 @@ def admin_list_rhymes(
 ) -> list[RhymeOut]:
     ensure_fun_zone_seeded(db)
     rows = db.execute(select(FunRhyme).order_by(FunRhyme.sort_order.asc(), FunRhyme.id.asc())).scalars().all()
-    return [
-        RhymeOut(
-            id=r.id,
-            code=r.code,
-            category=r.category,
-            language=r.language,
-            title=r.title,
-            tamil_title=r.tamil_title,
-            illustration_key=r.illustration_key,
-            illustration_image_url=r.illustration_image_url,
-            audio_url=r.audio_url,
-            video_url=r.video_url,
-            has_vocal_track=r.has_vocal_track,
-            duration_seconds=r.duration_seconds,
-            lyrics_timed_json=list(r.lyrics_timed_json or []),
-            class_min=r.class_min,
-            class_max=r.class_max,
-            is_published=r.is_published,
-        )
-        for r in rows
-    ]
+    return [rhyme_to_out(r) for r in rows]
 
 
 @router.post("/rhymes", response_model=RhymeOut, status_code=status.HTTP_201_CREATED)
@@ -595,18 +572,26 @@ def admin_create_rhyme(
     db: Session = Depends(get_db),
     _: dict[str, Any] = Depends(require_admin),
 ) -> RhymeOut:
-    code = (payload.code or f"rhyme_{uuid.uuid4().hex[:10]}").strip()
+    try:
+        norm_video = normalize_fun_video_url(payload.video_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    yt_id = extract_youtube_video_id(norm_video)
+    thumb_img = (payload.illustration_image_url or "").strip() or youtube_thumbnail_url(yt_id)
+
+    code = (payload.code or f"yt_{payload.language}_rhyme_{uuid.uuid4().hex[:8]}").strip()
     row = FunRhyme(
         code=code,
         category=payload.category.strip().lower(),
         language=payload.language,
         title=payload.title.strip(),
-        tamil_title=payload.tamil_title.strip(),
+        tamil_title=payload.tamil_title.strip() or payload.title.strip(),
+        description=payload.description.strip(),
         illustration_key=payload.illustration_key.strip() or "abc_song",
-        illustration_image_url=payload.illustration_image_url,
+        illustration_image_url=thumb_img,
         audio_url=payload.audio_url,
-        video_url=payload.video_url,
-        has_vocal_track=payload.has_vocal_track,
+        video_url=norm_video,
+        has_vocal_track=payload.has_vocal_track or bool(norm_video),
         duration_seconds=payload.duration_seconds,
         lyrics_timed_json=payload.lyrics_timed_json,
         class_min=payload.class_min,
@@ -616,24 +601,7 @@ def admin_create_rhyme(
     db.add(row)
     db.commit()
     db.refresh(row)
-    return RhymeOut(
-        id=row.id,
-        code=row.code,
-        category=row.category,
-        language=row.language,
-        title=row.title,
-        tamil_title=row.tamil_title,
-        illustration_key=row.illustration_key,
-        illustration_image_url=row.illustration_image_url,
-        audio_url=row.audio_url,
-        video_url=row.video_url,
-        has_vocal_track=row.has_vocal_track,
-        duration_seconds=row.duration_seconds,
-        lyrics_timed_json=list(row.lyrics_timed_json or []),
-        class_min=row.class_min,
-        class_max=row.class_max,
-        is_published=row.is_published,
-    )
+    return rhyme_to_out(row)
 
 
 @router.patch("/rhymes/{rhyme_id}", response_model=RhymeOut)
@@ -646,7 +614,16 @@ def admin_update_rhyme(
     row = db.get(FunRhyme, rhyme_id)
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Rhyme not found.")
-    for field in ("title", "tamil_title", "category", "language", "illustration_key", "illustration_image_url", "audio_url", "video_url"):
+    if "video_url" in payload and payload["video_url"] is not None:
+        try:
+            norm_video = normalize_fun_video_url(str(payload["video_url"]))
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        row.video_url = norm_video
+        yt_id = extract_youtube_video_id(norm_video)
+        if yt_id and not payload.get("illustration_image_url"):
+            row.illustration_image_url = youtube_thumbnail_url(yt_id)
+    for field in ("title", "tamil_title", "description", "category", "language", "illustration_key", "illustration_image_url", "audio_url"):
         if field in payload and payload[field] is not None:
             setattr(row, field, str(payload[field]).strip())
     if "has_vocal_track" in payload and payload["has_vocal_track"] is not None:
@@ -663,21 +640,4 @@ def admin_update_rhyme(
         row.class_max = max(row.class_min, min(12, int(payload["class_max"])))
     db.commit()
     db.refresh(row)
-    return RhymeOut(
-        id=row.id,
-        code=row.code,
-        category=row.category,
-        language=row.language,
-        title=row.title,
-        tamil_title=row.tamil_title,
-        illustration_key=row.illustration_key,
-        illustration_image_url=row.illustration_image_url,
-        audio_url=row.audio_url,
-        video_url=row.video_url,
-        has_vocal_track=row.has_vocal_track,
-        duration_seconds=row.duration_seconds,
-        lyrics_timed_json=list(row.lyrics_timed_json or []),
-        class_min=row.class_min,
-        class_max=row.class_max,
-        is_published=row.is_published,
-    )
+    return rhyme_to_out(row)
