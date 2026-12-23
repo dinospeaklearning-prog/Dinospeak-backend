@@ -13,6 +13,7 @@ from app.api.v1.admin_scheduling import (
     _check_teacher_eligibility_and_overlap,
     parse_ist_schedule_window,
 )
+from app.core.config import Settings, get_settings
 from app.core.security import require_admin, require_student, require_teacher
 from app.db.session import get_db
 from app.models.academy import (
@@ -234,6 +235,7 @@ def student_join_course(
     course_id: int,
     db: Session = Depends(get_db),
     student: dict[str, Any] = Depends(require_student),
+    settings: Settings = Depends(get_settings),
 ) -> CourseJoinResponse:
     ensure_default_courses_seeded(db)
     sid = int(student["student_id"])
@@ -248,24 +250,33 @@ def student_join_course(
         )
     ).scalar_one_or_none()
 
+    if existing is not None and existing.status in ("waiting_batch", "enrolled"):
+        return CourseJoinResponse(
+            registration_id=existing.id,
+            course_id=course.id,
+            course_name=course.name,
+            status=existing.status,
+            already_registered=True,
+            message=(
+                "You are already enrolled in a batch for this course."
+                if existing.status == "enrolled"
+                else "Course registration successful! Please wait for your batch and teacher allocation."
+            ),
+        )
+
+    if settings.PAYMENT_ENABLED and int(course.fee_amount or 0) > 0:
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail="Online payment is active. Complete Razorpay Checkout to confirm enrollment for this course.",
+        )
+
     if existing is not None:
-        if existing.status in ("waiting_batch", "enrolled"):
-            return CourseJoinResponse(
-                registration_id=existing.id,
-                course_id=course.id,
-                course_name=course.name,
-                status=existing.status,
-                already_registered=True,
-                message=(
-                    "You are already enrolled in a batch for this course."
-                    if existing.status == "enrolled"
-                    else "Course registration successful! Please wait for your batch and teacher allocation."
-                ),
-            )
         existing.status = "waiting_batch"
         existing.authorized_by_admin = False
         existing.batch_id = None
         existing.payment_required = False
+        existing.payment_verified = False
+        existing.enrollment_mode = "manual_unpaid"
         existing.payment_status = "deferred"
         existing.fee_amount_snapshot = int(course.fee_amount or 0)
         db.commit()
@@ -286,7 +297,10 @@ def student_join_course(
         batch_id=None,
         authorized_by_admin=False,
         payment_required=False,
+        payment_verified=False,
+        enrollment_mode="manual_unpaid",
         payment_status="deferred",
+        refund_status="none",
         fee_amount_snapshot=int(course.fee_amount or 0),
     )
     db.add(reg)
@@ -314,7 +328,7 @@ def student_my_courses(
             select(CourseRegistration)
             .where(
                 CourseRegistration.student_id == sid,
-                CourseRegistration.status != "inactive",
+                CourseRegistration.status.notin_(["inactive", "pending_payment"]),
             )
             .order_by(CourseRegistration.registered_at.desc())
         ).scalars().all()
@@ -571,7 +585,12 @@ def admin_list_course_registrations(
             batch_code=batch_map[r.batch_id].batch_code if r.batch_id and r.batch_id in batch_map else None,
             batch_name=batch_map[r.batch_id].batch_name if r.batch_id and r.batch_id in batch_map else None,
             authorized_by_admin=bool(r.authorized_by_admin),
+            enrollment_mode=r.enrollment_mode or "manual_unpaid",
+            payment_required=bool(r.payment_required),
+            payment_verified=bool(r.payment_verified),
             payment_status=r.payment_status or "deferred",
+            refund_status=r.refund_status or "none",
+            transaction_reference=r.payment_reference or r.latest_payment_id or r.latest_order_id,
             fee_amount_snapshot=int(r.fee_amount_snapshot or 0),
         )
         for r, s, c in rows
@@ -603,6 +622,7 @@ def admin_create_batch(
     payload: AdminBatchCreateRequest,
     db: Session = Depends(get_db),
     admin: dict[str, Any] = Depends(require_admin),
+    settings: Settings = Depends(get_settings),
 ) -> CourseBatchOut:
     course = db.get(Course, payload.course_id)
     if course is None:
@@ -639,7 +659,13 @@ def admin_create_batch(
     db.flush()
 
     for sid in unique_sids:
-        assign_student_to_batch_tx(db, batch=batch, student_id=sid, note="Manual batch creation")
+        assign_student_to_batch_tx(
+            db,
+            batch=batch,
+            student_id=sid,
+            note="Manual batch creation",
+            payment_enabled=bool(settings.PAYMENT_ENABLED),
+        )
 
     log_course_admin_audit(
         db,
@@ -751,6 +777,7 @@ def admin_add_students_to_batch(
     payload: dict[str, Any],
     db: Session = Depends(get_db),
     _: dict[str, Any] = Depends(require_admin),
+    settings: Settings = Depends(get_settings),
 ) -> CourseBatchOut:
     batch = db.get(CourseBatch, batch_id)
     if batch is None:
@@ -759,7 +786,13 @@ def admin_add_students_to_batch(
     if not sids:
         raise HTTPException(status_code=400, detail="Select at least one registered student.")
     for sid in dict.fromkeys(sids):
-        assign_student_to_batch_tx(db, batch=batch, student_id=sid, note="Added manually by Admin")
+        assign_student_to_batch_tx(
+            db,
+            batch=batch,
+            student_id=sid,
+            note="Added manually by Admin",
+            payment_enabled=bool(settings.PAYMENT_ENABLED),
+        )
     db.commit()
     db.refresh(batch)
     return _serialize_batch(db, batch, include_students=True)
@@ -786,6 +819,7 @@ def admin_transfer_student_batch(
     payload: AdminBatchStudentTransferRequest,
     db: Session = Depends(get_db),
     _: dict[str, Any] = Depends(require_admin),
+    settings: Settings = Depends(get_settings),
 ) -> CourseBatchOut:
     target = db.get(CourseBatch, payload.target_batch_id)
     if target is None:
@@ -795,6 +829,7 @@ def admin_transfer_student_batch(
         batch=target,
         student_id=payload.student_id,
         note=payload.note.strip() or f"Transferred to {target.batch_name}",
+        payment_enabled=bool(settings.PAYMENT_ENABLED),
     )
     db.commit()
     db.refresh(target)

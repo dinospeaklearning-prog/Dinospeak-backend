@@ -116,10 +116,21 @@ class CourseRegistration(Base):
     payment_required: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("false"), default=False
     )
+    payment_verified: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false"), default=False
+    )
+    enrollment_mode: Mapped[str] = mapped_column(
+        String(32), nullable=False, server_default="manual_unpaid", default="manual_unpaid"
+    )  # manual_unpaid | paid_online | manual_migrated
     payment_status: Mapped[str] = mapped_column(
         String(24), nullable=False, server_default="deferred"
-    )  # deferred | pending | paid | waived
+    )  # deferred | pending | paid | failed | cancelled | refunded | waived
+    refund_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, server_default="none", default="none"
+    )  # none | initiated | processed | failed
     fee_amount_snapshot: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    latest_order_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    latest_payment_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
     payment_reference: Mapped[str | None] = mapped_column(String(120), nullable=True)
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     registered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
@@ -152,3 +163,52 @@ class BatchStudentMembership(Base):
     joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     left_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     transfer_note: Mapped[str] = mapped_column(String(240), nullable=False, server_default="")
+
+
+class CoursePaymentTransaction(Base):
+    """Auditable server-side Razorpay order, checkout verification, webhook & refund log."""
+
+    __tablename__ = "course_payment_transactions"
+    __table_args__ = (
+        CheckConstraint("amount_paise >= 0", name="ck_cpt_amount_nonneg"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    student_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("students.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    course_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("courses.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    registration_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("course_registrations.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    razorpay_order_id: Mapped[str | None] = mapped_column(String(120), nullable=True, unique=True, index=True)
+    razorpay_payment_id: Mapped[str | None] = mapped_column(String(120), nullable=True, unique=True, index=True)
+    razorpay_signature: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    receipt: Mapped[str] = mapped_column(String(120), nullable=False, server_default="")
+    amount_paise: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    currency: Mapped[str] = mapped_column(String(12), nullable=False, server_default="INR")
+    payment_method: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    payment_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, server_default="created", index=True
+    )  # created | pending | authorized | captured | failed | cancelled | refunded
+    verification_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, server_default="unverified", index=True
+    )  # unverified | verified | signature_failed
+    refund_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, server_default="none"
+    )  # none | initiated | processed | failed
+    refund_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    webhook_event_id: Mapped[str | None] = mapped_column(String(140), nullable=True, unique=True)
+    gateway_error: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    raw_metadata_json: Mapped[dict] = mapped_column(
+        _JSON_LIST_TYPE, nullable=False, server_default="{}", default=dict
+    )
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    refunded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )

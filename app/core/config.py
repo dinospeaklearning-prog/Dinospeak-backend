@@ -51,6 +51,12 @@ class Settings(BaseSettings):
     RATE_LIMIT_ENABLED: bool = True
     RATE_LIMIT_AUTH_PER_MINUTE: int = 60
 
+    PAYMENT_ENABLED: bool = False
+    RAZORPAY_KEY_ID: str = ""
+    RAZORPAY_KEY_SECRET: str = ""
+    RAZORPAY_WEBHOOK_SECRET: str = ""
+    RAZORPAY_CURRENCY: str = "INR"
+
     UPLOAD_DIR: str = str(_DEFAULT_STORAGE_ROOT / "uploads" / "pdfs")
     GENERATED_PDF_DIR: str = str(_DEFAULT_STORAGE_ROOT / "uploads" / "generated_notes")
     PUBLISHED_PDF_DIR: str = str(_DEFAULT_STORAGE_ROOT / "uploads" / "published_notes")

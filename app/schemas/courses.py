@@ -69,12 +69,17 @@ class CourseRegistrationRowOut(BaseModel):
     course_id: int
     course_name: str
     registered_at: datetime
-    status: str  # waiting_batch | enrolled | inactive
+    status: str  # pending_payment | waiting_batch | enrolled | inactive
     batch_id: int | None = None
     batch_code: str | None = None
     batch_name: str | None = None
     authorized_by_admin: bool = False
+    enrollment_mode: str = "manual_unpaid"
+    payment_required: bool = False
+    payment_verified: bool = False
     payment_status: str = "deferred"
+    refund_status: str = "none"
+    transaction_reference: str | None = None
     fee_amount_snapshot: int = 0
 
 

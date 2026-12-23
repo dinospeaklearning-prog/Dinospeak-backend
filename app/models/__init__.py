@@ -29,6 +29,7 @@ from app.models.courses import (
     BatchStudentMembership,
     Course,
     CourseBatch,
+    CoursePaymentTransaction,
     CourseRegistration,
 )
 from app.models.fun_zone import (
@@ -142,4 +143,5 @@ __all__ = [
     "CourseBatch",
     "CourseRegistration",
     "BatchStudentMembership",
+    "CoursePaymentTransaction",
 ]

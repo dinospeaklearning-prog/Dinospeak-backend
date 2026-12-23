@@ -196,7 +196,7 @@ def verify_student_course_batch_live_access(
     if membership is None:
         return False, "Active batch membership not found for this live class.", reg, batch
 
-    if reg.payment_required and reg.payment_status not in ("paid", "waived"):
+    if reg.payment_required and (not reg.payment_verified or reg.payment_status not in ("paid", "waived")):
         return False, "Course fee payment confirmation is required before joining.", reg, batch
 
     return True, "ok", reg, batch
@@ -208,6 +208,7 @@ def assign_student_to_batch_tx(
     batch: CourseBatch,
     student_id: int,
     note: str = "",
+    payment_enabled: bool = False,
 ) -> CourseRegistration:
     """Manually allocate or transfer an eligible course-registered student into target batch."""
     reg = db.execute(
@@ -220,6 +221,19 @@ def assign_student_to_batch_tx(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Student ID {student_id} is not registered for this course. Only registered students can be added.",
+        )
+
+    if reg.status == "pending_payment" or (
+        reg.enrollment_mode == "paid_online" and (not reg.payment_verified or reg.payment_status != "paid")
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail="Student cannot be allocated to a batch until online course fee payment is verified.",
+        )
+    if payment_enabled and reg.payment_required and (not reg.payment_verified or reg.payment_status != "paid"):
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail="Verified Razorpay payment is required before batch allocation while payment mode is active.",
         )
 
     active_mem = db.execute(
