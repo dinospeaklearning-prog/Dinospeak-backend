@@ -17,7 +17,7 @@ from app.core.security import (
 )
 from app.db.session import get_db
 from app.models.academy import AcademyClass, AcademyClassEntitlement
-from app.models.courses import BatchStudentMembership
+from app.models.courses import BatchStudentMembership, CourseBatch
 from app.models.teacher import TeacherAccount, TeacherClassAssignment
 from app.schemas.teacher import (
     TeacherAssignedClassOut,
@@ -271,6 +271,25 @@ def get_teacher_dashboard(
             .distinct()
         ).scalars().all()
         unique_student_ids.update(int(s) for s in sids)
+
+    teacher_batch_ids = list(
+        db.execute(
+            select(CourseBatch.id).where(CourseBatch.teacher_id == teacher.id)
+        ).scalars().all()
+    )
+    for c in all_assigned:
+        if getattr(c, "batch_id", None) and c.batch_id not in teacher_batch_ids:
+            teacher_batch_ids.append(int(c.batch_id))
+    if teacher_batch_ids:
+        batch_sids = db.execute(
+            select(BatchStudentMembership.student_id)
+            .where(
+                BatchStudentMembership.batch_id.in_(teacher_batch_ids),
+                BatchStudentMembership.is_active.is_(True),
+            )
+            .distinct()
+        ).scalars().all()
+        unique_student_ids.update(int(s) for s in batch_sids)
 
     return TeacherDashboardOut(
         teacher=_teacher_to_profile(teacher),

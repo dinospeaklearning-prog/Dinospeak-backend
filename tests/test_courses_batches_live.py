@@ -188,7 +188,18 @@ def test_complete_course_batch_live_access_and_audio_security() -> None:
     )
     assert conflict.status_code == 409
 
-    # Teacher T1 sees assigned live class & roster before start
+    # Teacher T1 sees assigned live class, course batch label & roster before start
+    t1_dash = client.get("/api/v1/teacher/dashboard", headers=t1_hdr)
+    assert t1_dash.status_code == 200
+    assert t1_dash.json()["stats"]["my_students_count"] >= 1
+
+    wait_a = client.get(f"/api/v1/student/live/{live_cls_id}/waiting-status", headers=s_a_hdr)
+    assert wait_a.status_code == 200
+    assert wait_a.json()["is_course_batch_class"] is True
+    assert "Vedic Maths" in wait_a.json()["class_label"]
+    assert "Batch A" in wait_a.json()["class_label"]
+    assert wait_a.json()["assigned_count"] == 1
+
     roster = client.get(f"/api/v1/teacher/live/{live_cls_id}/roster", headers=t1_hdr)
     assert roster.status_code == 200
     assert roster.json()["total_assigned"] == 1
@@ -210,6 +221,9 @@ def test_complete_course_batch_live_access_and_audio_security() -> None:
         json={"camera_active": True, "mic_active": True},
     )
     assert st_live.status_code == 200, st_live.text
+    assert st_live.json()["session"]["is_course_batch_class"] is True
+    assert "Batch A" in st_live.json()["session"]["class_label"]
+    assert st_live.json()["session"]["assigned_count"] == 1
 
     # Student A (Batch A) joins successfully & sees LIVE NOW in My Courses
     my_crs = client.get("/api/v1/student/courses/my-courses", headers=s_a_hdr).json()
@@ -257,6 +271,13 @@ def test_complete_course_batch_live_access_and_audio_security() -> None:
     )
     assert sig_ok.status_code == 200
 
+    sig_need = client.post(
+        f"/api/v1/student/live/{live_cls_id}/signal",
+        headers=s_a_hdr,
+        json={"to_peer_id": teacher_peer_id, "signal_type": "webrtc_need_offer", "payload": {}},
+    )
+    assert sig_need.status_code == 200
+
     # 7. Interactive Audio: Student Raise Hand -> Teacher Allows Mic -> Mute
     assert client.post(f"/api/v1/student/live/{live_cls_id}/raise-hand", headers=s_a_hdr, json={"raised": True}).status_code == 200
     assert client.post(
@@ -278,6 +299,15 @@ def test_complete_course_batch_live_access_and_audio_security() -> None:
     )
     assert end_res.status_code == 200
     assert end_res.json()["session"]["status"] == "ended"
+
+    wait_after = client.get(f"/api/v1/student/live/{live_cls_id}/waiting-status", headers=s_a_hdr)
+    assert wait_after.status_code == 200
+    assert wait_after.json()["can_join"] is False
+    assert wait_after.json()["status"] in ("ended", "completed")
+
+    my_crs_after = client.get("/api/v1/student/courses/my-courses", headers=s_a_hdr).json()
+    vm_after = next(x for x in my_crs_after if x["course_id"] == vm_id)
+    assert vm_after["lessons"][0]["can_join"] is False
 
     # Transfer Student A from Batch A to Batch B and ensure completion result/attendance still exists
     tr_res = client.post(

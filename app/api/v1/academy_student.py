@@ -314,7 +314,7 @@ def get_academy_landing(
     pending_qz = sum(1 for a in assigns if a.kind == "quiz" and a.id not in subs)
 
     unlocked_cnt = sum(1 for c in all_out if c.is_unlocked and c.status != "cancelled")
-    completed_cnt = sum(1 for c in all_out if c.watch_completed or (c.attended and c.status == "ended"))
+    completed_cnt = sum(1 for c in all_out if c.watch_completed or (c.attended and c.status in ("ended", "completed")))
     ongoing_cnt = len(continue_watching)
 
     return AcademyLandingResponse(
@@ -358,7 +358,7 @@ def get_academy_my_classes(
     unlocked_live = [c for c in unlocked_list if c.class_type == "live"]
     continue_watching = [c for c in unlocked_recorded if 0 < c.watch_progress_percent < 100]
     completed_classes = [
-        c for c in unlocked_list if c.watch_completed or (c.attended and c.status == "ended")
+        c for c in unlocked_list if c.watch_completed or (c.attended and c.status in ("ended", "completed"))
     ]
     upcoming_enrolled = [
         c for c in unlocked_live if c.status in ("scheduled", "live", "published")

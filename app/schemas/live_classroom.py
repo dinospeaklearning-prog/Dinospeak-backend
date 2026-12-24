@@ -45,6 +45,11 @@ class LiveSessionInfoOut(BaseModel):
     subject: str
     class_level: int
     class_label: str
+    is_course_batch_class: bool = False
+    course_name: str = ""
+    batch_name: str = ""
+    batch_code: str = ""
+    assigned_count: int = 0
     board: str
     chapter: str = ""
     topic: str = ""
@@ -101,7 +106,7 @@ class StudentLiveSyncRequest(BaseModel):
 
 class LiveSignalSendRequest(BaseModel):
     to_peer_id: str = Field(..., min_length=2, max_length=64)
-    signal_type: Literal["webrtc_offer", "webrtc_answer", "webrtc_ice"]
+    signal_type: Literal["webrtc_offer", "webrtc_answer", "webrtc_ice", "webrtc_need_offer"]
     payload: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -148,6 +153,11 @@ class StudentWaitingRoomOut(BaseModel):
     tamil_title: str = ""
     class_level: int
     class_label: str
+    is_course_batch_class: bool = False
+    course_name: str = ""
+    batch_name: str = ""
+    batch_code: str = ""
+    assigned_count: int = 0
     subject: str
     board: str
     chapter: str = ""

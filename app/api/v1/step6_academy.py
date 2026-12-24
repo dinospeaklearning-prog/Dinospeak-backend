@@ -713,7 +713,7 @@ def _gather_attendance_records(
     session_summaries: list[dict[str, Any]] = []
     for c in filtered_classes:
         s = sess_by_cid.get(c.id)
-        if s is None and c.status not in ("live", "ended"):
+        if s is None and c.status not in ("live", "ended", "completed"):
             continue
         if session_id is not None and (s is None or s.id != session_id):
             continue
@@ -1536,7 +1536,7 @@ def student_list_academy_results(
             .where(
                 AcademyClass.is_published.is_(True),
                 AcademyClass.class_type == "live",
-                AcademyClass.status == "ended",
+                AcademyClass.status.in_(["ended", "completed"]),
                 or_(
                     AcademyClass.class_level == stu.class_level,
                     AcademyClass.batch_id.in_(active_bids) if active_bids else False,

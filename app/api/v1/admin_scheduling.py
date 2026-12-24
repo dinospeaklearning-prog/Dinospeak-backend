@@ -170,7 +170,9 @@ def serialize_scheduled_class(
         title=cls.title,
         tamil_title=cls.tamil_title or "",
         class_level=cls.class_level,
-        class_label=f"Class {cls.class_level}",
+        class_label=(cls.board or cls.subject)
+        if getattr(cls, "is_course_batch_class", False)
+        else f"Class {cls.class_level}",
         subject=cls.subject,
         chapter=cls.chapter or "",
         topic=cls.topic or "",

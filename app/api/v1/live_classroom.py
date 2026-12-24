@@ -71,6 +71,40 @@ def _teacher_photo_url(teacher: TeacherAccount | None) -> str | None:
     return None
 
 
+def _resolve_course_batch_meta(
+    db: Session, cls: AcademyClass
+) -> tuple[bool, str, str, str, int, int]:
+    """Return (is_course_batch, course_name, batch_name, batch_code, assigned_count, effective_cap)."""
+    is_cb = bool(getattr(cls, "is_course_batch_class", False) or getattr(cls, "batch_id", None))
+    course = db.get(Course, cls.course_id) if getattr(cls, "course_id", None) else None
+    batch = db.get(CourseBatch, cls.batch_id) if getattr(cls, "batch_id", None) else None
+    if is_cb and batch is not None:
+        course_name = course.name if course else cls.subject
+        batch_name = batch.batch_name
+        batch_code = batch.batch_code
+        assigned_cnt = int(
+            db.execute(
+                select(func.count(BatchStudentMembership.id)).where(
+                    BatchStudentMembership.batch_id == batch.id,
+                    BatchStudentMembership.is_active.is_(True),
+                )
+            ).scalar_one()
+        )
+        cap = max(1, min(int(batch.capacity or assigned_cnt or 1), MAX_TESTED_P2P_PARTICIPANTS))
+        return True, course_name, batch_name, batch_code, assigned_cnt, cap
+
+    ent_cnt = int(
+        db.execute(
+            select(func.count(AcademyClassEntitlement.id)).where(
+                AcademyClassEntitlement.class_id == cls.id,
+                AcademyClassEntitlement.status == "active",
+            )
+        ).scalar_one()
+    )
+    cap = min(max(1, int(getattr(cls, "max_participants", 40) or 40)), MAX_TESTED_P2P_PARTICIPANTS)
+    return False, cls.subject, "", "", ent_cnt, cap
+
+
 def _get_assigned_teacher(db: Session, class_id: int) -> TeacherAccount | None:
     assign = db.execute(
         select(TeacherClassAssignment).where(TeacherClassAssignment.academy_class_id == class_id)
@@ -131,7 +165,7 @@ def _auto_close_abandoned_sessions(db: Session, class_id: int | None = None) -> 
         sess.end_reason = "Session closed automatically after extended teacher disconnection."
         cls = db.get(AcademyClass, sess.class_id)
         if cls and (cls.status or "").lower() == "live":
-            cls.status = "ended"
+            cls.status = "completed"
         parts = db.execute(
             select(AcademyLiveParticipant).where(
                 AcademyLiveParticipant.session_id == sess.id,
@@ -288,6 +322,9 @@ def _serialize_session_and_sync(
             lang=stu_lang,
         ).model_dump(mode="json")
 
+    is_cb, course_name, batch_name, batch_code, assigned_cnt, resolved_cap = _resolve_course_batch_meta(db, cls)
+    resolved_label = f"{course_name} — {batch_name}" if is_cb and batch_name else f"Class {cls.class_level}"
+
     return LiveSyncResponse(
         session=LiveSessionInfoOut(
             id=sess.id,
@@ -295,7 +332,12 @@ def _serialize_session_and_sync(
             class_title=cls.title,
             subject=cls.subject,
             class_level=cls.class_level,
-            class_label=f"Class {cls.class_level}",
+            class_label=resolved_label,
+            is_course_batch_class=is_cb,
+            course_name=course_name,
+            batch_name=batch_name,
+            batch_code=batch_code,
+            assigned_count=assigned_cnt,
             board=cls.board,
             chapter=cls.chapter or "",
             topic=cls.topic or "",
@@ -312,7 +354,7 @@ def _serialize_session_and_sync(
             camera_active=sess.camera_active,
             mic_active=sess.mic_active,
             screen_sharing_active=sess.screen_sharing_active,
-            max_live_capacity=sess.max_live_capacity,
+            max_live_capacity=resolved_cap if is_cb else sess.max_live_capacity,
             participant_count=len(online_students),
             teacher_online=teacher_online,
         ),
@@ -433,7 +475,7 @@ def teacher_start_live_classroom(
     ).scalar_one_or_none()
 
     if sess is None:
-        cap = min(max(1, int(getattr(cls, "max_participants", 40) or 40)), MAX_TESTED_P2P_PARTICIPANTS)
+        _, _, _, _, _, resolved_cap = _resolve_course_batch_meta(db, cls)
         sess = AcademyLiveSession(
             class_id=cls.id,
             teacher_id=teacher.id,
@@ -446,7 +488,7 @@ def teacher_start_live_classroom(
             camera_active=payload.camera_active,
             mic_active=payload.mic_active,
             screen_sharing_active=False,
-            max_live_capacity=cap,
+            max_live_capacity=resolved_cap,
             peak_participants_count=0,
             teacher_heartbeat_at=now,
         )
@@ -895,7 +937,7 @@ def _close_live_session_cleanly(
     sess.camera_active = False
     sess.mic_active = False
     sess.screen_sharing_active = False
-    cls.status = "ended"
+    cls.status = "completed"
 
     parts = db.execute(
         select(AcademyLiveParticipant).where(
@@ -1072,11 +1114,13 @@ def student_waiting_room_status(
 
     live_started = bool(cls.status == "live" and latest_sess is not None and latest_sess.status == "live")
     online_count = 0
-    cap = min(max(1, int(getattr(cls, "max_participants", 40) or 40)), MAX_TESTED_P2P_PARTICIPANTS)
+    is_cb, course_name, batch_name, batch_code, assigned_cnt, cap = _resolve_course_batch_meta(db, cls)
+    resolved_label = f"{course_name} — {batch_name}" if is_cb and batch_name else f"Class {cls.class_level}"
     blocked_reason: str | None = None
 
     if latest_sess and latest_sess.status == "live":
-        cap = latest_sess.max_live_capacity
+        if not is_cb:
+            cap = latest_sess.max_live_capacity
         online_count = int(
             db.execute(
                 select(func.count(AcademyLiveParticipant.id)).where(
@@ -1111,7 +1155,7 @@ def student_waiting_room_status(
     elif cls.status == "cancelled":
         blocked_reason = getattr(cls, "cancel_reason", None) or "This class was cancelled."
     elif cls.status in {"ended", "completed"}:
-        blocked_reason = "This live class session has ended."
+        blocked_reason = "This live class has been completed."
 
     can_join = bool(live_started and unlocked and blocked_reason is None)
     return StudentWaitingRoomOut(
@@ -1119,7 +1163,12 @@ def student_waiting_room_status(
         title=cls.title,
         tamil_title=cls.tamil_title or "",
         class_level=cls.class_level,
-        class_label=f"Class {cls.class_level}",
+        class_label=resolved_label,
+        is_course_batch_class=is_cb,
+        course_name=course_name,
+        batch_name=batch_name,
+        batch_code=batch_code,
+        assigned_count=assigned_cnt,
         subject=cls.subject,
         board=cls.board,
         chapter=cls.chapter or "",
