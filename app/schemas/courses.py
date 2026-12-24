@@ -167,9 +167,13 @@ class StudentMyCourseLessonOut(BaseModel):
     scheduled_date_ist: str = ""
     start_time_ist: str = ""
     end_time_ist: str = ""
-    status: str  # scheduled | live | ended | cancelled
+    status: str  # live | scheduled | not_started | overdue | rescheduled | cancelled | completed
+    lesson_bucket: str = "upcoming"  # live | upcoming | completed
     live_started: bool = False
     can_join: bool = False
+    started_early: bool = False
+    actual_started_at: datetime | None = None
+    actual_ended_at: datetime | None = None
     attendance_status: str = "absent"
     attendance_percent: int = 0
     quiz_score_percent: int = 0

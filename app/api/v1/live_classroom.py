@@ -204,11 +204,14 @@ def _prune_stale_students(db: Session, sess: AcademyLiveSession, now: datetime) 
         p.is_online = False
         p.left_at = now
         att = db.execute(
-            select(AcademyLiveAttendance).where(
+            select(AcademyLiveAttendance)
+            .where(
                 AcademyLiveAttendance.student_id == p.user_id,
                 AcademyLiveAttendance.class_id == sess.class_id,
             )
-        ).scalar_one_or_none()
+            .order_by(AcademyLiveAttendance.id.asc())
+            .limit(1)
+        ).scalars().first()
         if att is not None:
             att.left_at = now
             att.connected_seconds = int(p.total_connected_seconds)
@@ -951,11 +954,14 @@ def _close_live_session_cleanly(
         p.mic_permitted = False
         if p.role == "student":
             att = db.execute(
-                select(AcademyLiveAttendance).where(
+                select(AcademyLiveAttendance)
+                .where(
                     AcademyLiveAttendance.student_id == p.user_id,
                     AcademyLiveAttendance.class_id == cls.id,
                 )
-            ).scalar_one_or_none()
+                .order_by(AcademyLiveAttendance.id.asc())
+                .limit(1)
+            ).scalars().first()
             if att is not None:
                 att.left_at = now
                 att.connected_seconds = int(p.total_connected_seconds)
@@ -1281,11 +1287,14 @@ def student_join_live_classroom(
         existing.last_heartbeat_at = now
 
     att = db.execute(
-        select(AcademyLiveAttendance).where(
+        select(AcademyLiveAttendance)
+        .where(
             AcademyLiveAttendance.student_id == sid,
             AcademyLiveAttendance.class_id == class_id,
         )
-    ).scalar_one_or_none()
+        .order_by(AcademyLiveAttendance.id.asc())
+        .limit(1)
+    ).scalars().first()
     if att is None:
         db.add(
             AcademyLiveAttendance(
@@ -1498,11 +1507,14 @@ def student_toggle_raise_hand(
     part.hand_raised = bool(payload.raised)
     part.hand_raised_at = now if payload.raised else None
     att = db.execute(
-        select(AcademyLiveAttendance).where(
+        select(AcademyLiveAttendance)
+        .where(
             AcademyLiveAttendance.student_id == sid,
             AcademyLiveAttendance.class_id == class_id,
         )
-    ).scalar_one_or_none()
+        .order_by(AcademyLiveAttendance.id.asc())
+        .limit(1)
+    ).scalars().first()
     if att is not None:
         att.hand_raised = bool(payload.raised)
     db.commit()

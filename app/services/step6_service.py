@@ -127,11 +127,14 @@ def recalculate_session_attendance(db: Session, sess: AcademyLiveSession, cls: A
         )
 
         att = db.execute(
-            select(AcademyLiveAttendance).where(
+            select(AcademyLiveAttendance)
+            .where(
                 AcademyLiveAttendance.student_id == p.user_id,
                 AcademyLiveAttendance.class_id == cls.id,
             )
-        ).scalar_one_or_none()
+            .order_by(AcademyLiveAttendance.id.asc())
+            .limit(1)
+        ).scalars().first()
         if att is None:
             att = AcademyLiveAttendance(
                 student_id=p.user_id,

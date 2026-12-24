@@ -19,6 +19,8 @@ from app.db.session import get_db
 from app.models.academy import (
     AcademyClass,
     AcademyLiveAttendance,
+    AcademyLiveQuiz,
+    AcademyLiveQuizResponse,
     AcademyLiveSession,
 )
 from app.models.courses import (
@@ -376,44 +378,128 @@ def student_my_courses(
                         AcademyClass.is_published.is_(True),
                         AcademyClass.course_id == course.id,
                         AcademyClass.batch_id == batch.id,
-                        AcademyClass.status != "cancelled",
+                        AcademyClass.status != "draft",
                     )
                     .order_by(AcademyClass.scheduled_at.asc().nullslast(), AcademyClass.id.asc())
                 ).scalars().all()
             )
-            att_by_cid = {
-                a.class_id: a
-                for a in db.execute(
-                    select(AcademyLiveAttendance).where(
-                        AcademyLiveAttendance.student_id == sid,
-                        AcademyLiveAttendance.class_id.in_([c.id for c in cls_rows] or [-1]),
+            cls_ids = [c.id for c in cls_rows]
+            att_by_cid: dict[int, AcademyLiveAttendance] = {}
+            for a in db.execute(
+                select(AcademyLiveAttendance)
+                .where(
+                    AcademyLiveAttendance.student_id == sid,
+                    AcademyLiveAttendance.class_id.in_(cls_ids or [-1]),
+                )
+                .order_by(AcademyLiveAttendance.id.asc())
+            ).scalars().all():
+                if a.class_id not in att_by_cid:
+                    att_by_cid[a.class_id] = a
+
+            latest_sess_by_cid: dict[int, AcademyLiveSession] = {}
+            if cls_ids:
+                for s_row in db.execute(
+                    select(AcademyLiveSession)
+                    .where(AcademyLiveSession.class_id.in_(cls_ids))
+                    .order_by(AcademyLiveSession.id.desc())
+                ).scalars().all():
+                    if s_row.class_id not in latest_sess_by_cid:
+                        latest_sess_by_cid[s_row.class_id] = s_row
+
+            # Compute genuine per-lesson live quiz percentage where conducted
+            quiz_pct_by_cid: dict[int, int] = {}
+            if latest_sess_by_cid:
+                sess_to_cid = {s_obj.id: cid for cid, s_obj in latest_sess_by_cid.items()}
+                lqs = list(
+                    db.execute(
+                        select(AcademyLiveQuiz).where(AcademyLiveQuiz.live_session_id.in_(list(sess_to_cid.keys())))
+                    ).scalars().all()
+                )
+                if lqs:
+                    lq_to_cid = {lq.id: sess_to_cid[lq.live_session_id] for lq in lqs if lq.live_session_id in sess_to_cid}
+                    q_resps = list(
+                        db.execute(
+                            select(AcademyLiveQuizResponse).where(
+                                AcademyLiveQuizResponse.live_quiz_id.in_(list(lq_to_cid.keys())),
+                                AcademyLiveQuizResponse.student_id == sid,
+                            )
+                        ).scalars().all()
                     )
-                ).scalars().all()
-            }
+                    counts_by_cid: dict[int, list[int]] = {}
+                    for r in q_resps:
+                        cid_hit = lq_to_cid.get(r.live_quiz_id)
+                        if cid_hit is None:
+                            continue
+                        bucket = counts_by_cid.setdefault(cid_hit, [0, 0])
+                        bucket[1] += 1
+                        if r.is_correct:
+                            bucket[0] += 1
+                    for cid_hit, (corr_n, tot_n) in counts_by_cid.items():
+                        if tot_n > 0:
+                            quiz_pct_by_cid[cid_hit] = round((corr_n / tot_n) * 100)
+
+            now_utc = datetime.now(timezone.utc)
             for c in cls_rows:
                 date_ist, start_ist, end_ist = "", "", ""
+                sched_start_utc: datetime | None = None
+                sched_end_utc: datetime | None = None
                 if c.scheduled_at:
-                    s_ist = (
+                    sched_start_utc = (
                         c.scheduled_at.replace(tzinfo=timezone.utc)
                         if c.scheduled_at.tzinfo is None
                         else c.scheduled_at.astimezone(timezone.utc)
-                    ).astimezone(IST_ZONE)
-                    e_utc = c.end_at or (s_ist.astimezone(timezone.utc) + timedelta(minutes=max(10, c.duration_minutes or 45)))
-                    e_ist = (
-                        e_utc.replace(tzinfo=timezone.utc)
-                        if e_utc.tzinfo is None
-                        else e_utc.astimezone(timezone.utc)
-                    ).astimezone(IST_ZONE)
+                    )
+                    s_ist = sched_start_utc.astimezone(IST_ZONE)
+                    sched_end_utc = (
+                        (
+                            c.end_at.replace(tzinfo=timezone.utc)
+                            if c.end_at.tzinfo is None
+                            else c.end_at.astimezone(timezone.utc)
+                        )
+                        if c.end_at
+                        else (sched_start_utc + timedelta(minutes=max(10, c.duration_minutes or 45)))
+                    )
+                    e_ist = sched_end_utc.astimezone(IST_ZONE)
                     date_ist = s_ist.strftime("%d %b %Y")
                     start_ist = s_ist.strftime("%I:%M %p")
                     end_ist = e_ist.strftime("%I:%M %p")
 
-                sess = db.execute(
-                    select(AcademyLiveSession)
-                    .where(AcademyLiveSession.class_id == c.id, AcademyLiveSession.status == "live")
-                    .limit(1)
-                ).scalar_one_or_none()
-                live_now = bool(c.status == "live" and sess is not None)
+                latest_sess = latest_sess_by_cid.get(c.id)
+                raw_status = (c.status or "scheduled").lower()
+                live_now = bool(raw_status == "live" and latest_sess is not None and latest_sess.status == "live")
+                started_early = False
+
+                if live_now and latest_sess is not None:
+                    resolved_status = "live"
+                    bucket = "live"
+                    if sched_start_utc and latest_sess.actual_started_at:
+                        act_s = (
+                            latest_sess.actual_started_at.replace(tzinfo=timezone.utc)
+                            if latest_sess.actual_started_at.tzinfo is None
+                            else latest_sess.actual_started_at.astimezone(timezone.utc)
+                        )
+                        started_early = act_s < sched_start_utc
+                elif raw_status == "cancelled":
+                    resolved_status = "cancelled"
+                    bucket = "completed"
+                elif raw_status in ("completed", "ended") or (
+                    latest_sess is not None and latest_sess.status == "ended" and raw_status != "rescheduled"
+                ):
+                    resolved_status = "completed"
+                    bucket = "completed"
+                elif raw_status == "rescheduled":
+                    resolved_status = "rescheduled"
+                    bucket = "upcoming"
+                elif sched_end_utc and now_utc > sched_end_utc:
+                    resolved_status = "overdue"
+                    bucket = "upcoming"
+                elif sched_start_utc and now_utc >= sched_start_utc:
+                    resolved_status = "not_started"
+                    bucket = "upcoming"
+                else:
+                    resolved_status = "scheduled"
+                    bucket = "upcoming"
+
                 att = att_by_cid.get(c.id)
                 lessons_out.append(
                     StudentMyCourseLessonOut(
@@ -423,11 +509,16 @@ def student_my_courses(
                         scheduled_date_ist=date_ist,
                         start_time_ist=start_ist,
                         end_time_ist=end_ist,
-                        status="live" if live_now else c.status,
+                        status=resolved_status,
+                        lesson_bucket=bucket,
                         live_started=live_now,
                         can_join=live_now,
+                        started_early=started_early,
+                        actual_started_at=latest_sess.actual_started_at if latest_sess else None,
+                        actual_ended_at=latest_sess.actual_ended_at if latest_sess else None,
                         attendance_status=att.attendance_status if att else "absent",
                         attendance_percent=int(att.attendance_percent if att else 0),
+                        quiz_score_percent=int(quiz_pct_by_cid.get(c.id, 0)),
                     )
                 )
 
