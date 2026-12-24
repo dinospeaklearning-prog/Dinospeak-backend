@@ -21,6 +21,7 @@ from app.models.fun_zone import (
     FunStoryPage,
     FunStoryQuizQuestion,
     FunStudentArtwork,
+    FunStudentDrawingProgress,
     FunStudentLessonProgress,
     FunStudentRhymeProgress,
     FunStudentStoryProgress,
@@ -29,6 +30,8 @@ from app.models.fun_zone import (
 )
 from app.schemas.fun_zone import (
     DrawingCatalogResponse,
+    DrawingRoundCompleteRequest,
+    DrawingRoundCompleteResponse,
     DrawingTemplateOut,
     FunRewardResult,
     FunZoneOverviewResponse,
@@ -202,6 +205,7 @@ def get_fun_zone_media(
 
 @router.get("/overview", response_model=FunZoneOverviewResponse)
 def get_fun_zone_overview(
+    language: str | None = Query(default=None),
     db: Session = Depends(get_db),
     student: dict[str, Any] = Depends(require_student),
 ) -> FunZoneOverviewResponse:
@@ -215,6 +219,14 @@ def get_fun_zone_overview(
                 FunDrawingTemplate.mode == "colouring",
                 FunDrawingTemplate.class_min <= cls,
                 FunDrawingTemplate.class_max >= cls,
+            )
+        ).scalar_one()
+    )
+    draw_done = int(
+        db.execute(
+            select(func.count(FunStudentDrawingProgress.id)).where(
+                FunStudentDrawingProgress.student_id == sid,
+                FunStudentDrawingProgress.completed.is_(True),
             )
         ).scalar_one()
     )
@@ -255,36 +267,40 @@ def get_fun_zone_overview(
             )
         ).scalar_one()
     )
-    story_total = int(
-        db.execute(
-            select(func.count(FunStory.id)).where(
-                FunStory.is_published.is_(True),
-                FunStory.class_min <= cls,
-                FunStory.class_max >= cls,
-            )
-        ).scalar_one()
-    )
+
+    story_filter = [
+        FunStory.is_published.is_(True),
+        FunStory.class_min <= cls,
+        FunStory.class_max >= cls,
+    ]
+    if language in ("en", "ta"):
+        story_filter.append(FunStory.language_mode == language)
+    story_ids = list(db.execute(select(FunStory.id).where(*story_filter)).scalars().all())
+    story_total = len(story_ids)
     story_done = int(
         db.execute(
             select(func.count(FunStudentStoryProgress.id)).where(
                 FunStudentStoryProgress.student_id == sid,
+                FunStudentStoryProgress.story_id.in_(story_ids or [-1]),
                 FunStudentStoryProgress.read_completed.is_(True),
             )
         ).scalar_one()
     )
-    rhyme_total = int(
-        db.execute(
-            select(func.count(FunRhyme.id)).where(
-                FunRhyme.is_published.is_(True),
-                FunRhyme.class_min <= cls,
-                FunRhyme.class_max >= cls,
-            )
-        ).scalar_one()
-    )
+
+    rhyme_filter = [
+        FunRhyme.is_published.is_(True),
+        FunRhyme.class_min <= cls,
+        FunRhyme.class_max >= cls,
+    ]
+    if language in ("en", "ta"):
+        rhyme_filter.append(FunRhyme.language == language)
+    rhyme_ids = list(db.execute(select(FunRhyme.id).where(*rhyme_filter)).scalars().all())
+    rhyme_total = len(rhyme_ids)
     rhyme_done = int(
         db.execute(
             select(func.count(FunStudentRhymeProgress.id)).where(
                 FunStudentRhymeProgress.student_id == sid,
+                FunStudentRhymeProgress.rhyme_id.in_(rhyme_ids or [-1]),
                 FunStudentRhymeProgress.listened_completed.is_(True),
             )
         ).scalar_one()
@@ -295,6 +311,7 @@ def get_fun_zone_overview(
 
     return FunZoneOverviewResponse(
         drawing_templates_count=tpl_cnt,
+        drawing_completed_count=draw_done,
         drawing_lessons_count=lesson_cnt,
         my_artworks_count=art_cnt,
         lessons_completed_count=lessons_done,
@@ -339,36 +356,77 @@ def get_drawing_catalog(
             )
         ).all()
     }
-
-    templates: list[DrawingTemplateOut] = []
-    lessons: list[DrawingTemplateOut] = []
-    for it in all_items:
-        dto = DrawingTemplateOut(
-            id=it.id,
-            code=it.code,
-            mode=it.mode,
-            category=it.category,
-            title=it.title,
-            tamil_title=it.tamil_title,
-            description=it.description,
-            svg_paths_json=dict(it.svg_paths_json or {}),
-            image_url=it.image_url,
-            language=it.language,
-            class_min=it.class_min,
-            class_max=it.class_max,
-            is_published=it.is_published,
-            completed=it.code in completed_lessons,
-        )
-        if it.mode == "lesson":
-            lessons.append(dto)
-        else:
-            templates.append(dto)
+    draw_prog_by_code = {
+        p.template_code: p
+        for p in db.execute(
+            select(FunStudentDrawingProgress).where(FunStudentDrawingProgress.student_id == sid)
+        ).scalars().all()
+    }
 
     artworks = db.execute(
         select(FunStudentArtwork)
         .where(FunStudentArtwork.student_id == sid)
         .order_by(FunStudentArtwork.updated_at.desc(), FunStudentArtwork.id.desc())
     ).scalars().all()
+    existing_art_codes = {a.template_code for a in artworks if a.template_code}
+
+    templates: list[DrawingTemplateOut] = []
+    lessons: list[DrawingTemplateOut] = []
+    colour_round_idx = 0
+    prev_round_done = True
+    for it in all_items:
+        if it.mode == "lesson":
+            lessons.append(
+                DrawingTemplateOut(
+                    id=it.id,
+                    code=it.code,
+                    round_number=len(lessons) + 1,
+                    mode=it.mode,
+                    category=it.category,
+                    title=it.title,
+                    tamil_title=it.tamil_title,
+                    description=it.description,
+                    svg_paths_json=dict(it.svg_paths_json or {}),
+                    image_url=it.image_url,
+                    language=it.language,
+                    class_min=it.class_min,
+                    class_max=it.class_max,
+                    is_published=it.is_published,
+                    completed=it.code in completed_lessons,
+                    unlocked=True,
+                    best_score=100 if it.code in completed_lessons else 0,
+                )
+            )
+        else:
+            colour_round_idx += 1
+            pr = draw_prog_by_code.get(it.code)
+            has_legacy_art = it.code in existing_art_codes
+            is_done = bool((pr and pr.completed) or has_legacy_art)
+            unlocked = colour_round_idx == 1 or prev_round_done or is_done
+            best_sc = int(pr.best_score if pr else (80 if has_legacy_art else 0))
+            templates.append(
+                DrawingTemplateOut(
+                    id=it.id,
+                    code=it.code,
+                    round_number=colour_round_idx,
+                    mode=it.mode,
+                    category=it.category,
+                    title=it.title,
+                    tamil_title=it.tamil_title,
+                    description=it.description,
+                    svg_paths_json=dict(it.svg_paths_json or {}),
+                    image_url=it.image_url,
+                    language=it.language,
+                    class_min=it.class_min,
+                    class_max=it.class_max,
+                    is_published=it.is_published,
+                    completed=is_done,
+                    unlocked=unlocked,
+                    best_score=best_sc,
+                    attempts_count=int(pr.attempts_count if pr else 0),
+                )
+            )
+            prev_round_done = is_done
 
     return DrawingCatalogResponse(
         templates=templates,
@@ -534,6 +592,156 @@ def complete_drawing_lesson(
         total_xp=summary.total_xp,
         level=summary.level,
         message=msg,
+    )
+
+
+@router.post("/drawing/rounds/{code}/complete", response_model=DrawingRoundCompleteResponse)
+def evaluate_and_complete_drawing_round(
+    code: str,
+    payload: DrawingRoundCompleteRequest,
+    db: Session = Depends(get_db),
+    student: dict[str, Any] = Depends(require_student),
+) -> DrawingRoundCompleteResponse:
+    """
+    Deterministic evaluation & auto-save for round-based Drawing & Colouring.
+    Rejects blank/untouched canvases and prevents duplicate XP/Coin rewards.
+    """
+    sid, cls = _student_ctx(student)
+    tpl_list = list(
+        db.execute(
+            select(FunDrawingTemplate)
+            .where(
+                FunDrawingTemplate.mode == "colouring",
+                FunDrawingTemplate.is_published.is_(True),
+                FunDrawingTemplate.class_min <= cls,
+                FunDrawingTemplate.class_max >= cls,
+            )
+            .order_by(FunDrawingTemplate.sort_order.asc(), FunDrawingTemplate.id.asc())
+        ).scalars().all()
+    )
+    tpl_idx = next((idx for idx, row in enumerate(tpl_list) if row.code == code), -1)
+    if tpl_idx < 0:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Drawing round not found.")
+    tpl = tpl_list[tpl_idx]
+    next_round_code = tpl_list[tpl_idx + 1].code if tpl_idx + 1 < len(tpl_list) else None
+
+    pr = db.execute(
+        select(FunStudentDrawingProgress).where(
+            FunStudentDrawingProgress.student_id == sid,
+            FunStudentDrawingProgress.template_code == tpl.code,
+        )
+    ).scalar_one_or_none()
+    if pr is None:
+        pr = FunStudentDrawingProgress(
+            student_id=sid,
+            template_code=tpl.code,
+            completed=False,
+            best_score=0,
+            interior_coverage_pct=0,
+            outside_spill_ratio=0.0,
+            attempts_count=0,
+            xp_awarded=0,
+            coins_awarded=0,
+        )
+        db.add(pr)
+
+    # Reject blank, sparse, or excessive random outside scribbling deterministically
+    not_blank = payload.colored_pixels_count >= 350 or payload.interior_coverage_pct >= 20
+    accepted = (
+        not_blank
+        and payload.interior_coverage_pct >= 25
+        and payload.outside_spill_ratio <= 0.65
+        and payload.score >= 60
+    )
+    effective_score = int(payload.score) if not_blank else 0
+
+    pr.attempts_count += 1
+    pr.interior_coverage_pct = max(int(pr.interior_coverage_pct or 0), int(payload.interior_coverage_pct))
+    pr.outside_spill_ratio = float(payload.outside_spill_ratio)
+    if accepted:
+        pr.best_score = max(int(pr.best_score or 0), effective_score)
+
+    saved_art_out: StudentArtworkOut | None = None
+    xp_earned = 0
+    coins_earned = 0
+
+    if accepted:
+        existing_art = db.execute(
+            select(FunStudentArtwork)
+            .where(
+                FunStudentArtwork.student_id == sid,
+                FunStudentArtwork.template_code == tpl.code,
+            )
+            .order_by(FunStudentArtwork.id.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+
+        if not pr.completed:
+            pr.completed = True
+            pr.completed_at = datetime.now(timezone.utc)
+            xp_earned = 20
+            coins_earned = 10
+            pr.xp_awarded += xp_earned
+            pr.coins_awarded += coins_earned
+            msg = f"Round completed ({effective_score}/100)! +{xp_earned} XP & +{coins_earned} Dino Coins!"
+        else:
+            msg = f"Awesome colouring ({effective_score}/100)! Artwork updated."
+
+        if existing_art is None:
+            existing_art = FunStudentArtwork(
+                student_id=sid,
+                title=tpl.title,
+                mode="colouring",
+                template_code=tpl.code,
+                canvas_data=payload.canvas_data,
+                thumbnail_url=payload.thumbnail_url,
+                xp_awarded=0,
+                coins_awarded=0,
+            )
+            db.add(existing_art)
+            db.flush()
+        else:
+            existing_art.canvas_data = payload.canvas_data
+            existing_art.thumbnail_url = payload.thumbnail_url
+
+        saved_art_out = StudentArtworkOut(
+            id=existing_art.id,
+            title=existing_art.title,
+            mode=existing_art.mode,
+            template_code=existing_art.template_code,
+            canvas_data=existing_art.canvas_data,
+            thumbnail_url=existing_art.thumbnail_url,
+            xp_awarded=existing_art.xp_awarded,
+            coins_awarded=existing_art.coins_awarded,
+            created_at=existing_art.created_at,
+            updated_at=existing_art.updated_at,
+        )
+    else:
+        if not not_blank:
+            msg = "Your canvas looks empty! Fill colours inside the picture before tapping Done."
+        elif payload.outside_spill_ratio > 0.65:
+            msg = "Try keeping most of your colours neatly inside the outline shapes!"
+        else:
+            msg = f"Nice start ({effective_score}/100)! Colour a few more parts inside to complete this round."
+
+    summary, _, _ = sync_student_rewards_and_progress(db, sid, cls)
+    db.commit()
+
+    return DrawingRoundCompleteResponse(
+        accepted=accepted,
+        completed=bool(pr.completed),
+        score=effective_score,
+        best_score=int(pr.best_score or 0),
+        next_round_code=next_round_code if accepted else None,
+        artwork=saved_art_out,
+        reward=FunRewardResult(
+            xp_earned=xp_earned,
+            coins_earned=coins_earned,
+            coins_balance=summary.coins_balance,
+            total_xp=summary.total_xp,
+            level=summary.level,
+            message=msg,
+        ),
     )
 
 
@@ -901,6 +1109,156 @@ def save_story_reading_progress(
         total_xp=summary.total_xp,
         level=summary.level,
         message=msg,
+    )
+
+
+@router.post("/drawing/rounds/{code}/complete", response_model=DrawingRoundCompleteResponse)
+def evaluate_and_complete_drawing_round(
+    code: str,
+    payload: DrawingRoundCompleteRequest,
+    db: Session = Depends(get_db),
+    student: dict[str, Any] = Depends(require_student),
+) -> DrawingRoundCompleteResponse:
+    """
+    Deterministic evaluation & auto-save for round-based Drawing & Colouring.
+    Rejects blank/untouched canvases and prevents duplicate XP/Coin rewards.
+    """
+    sid, cls = _student_ctx(student)
+    tpl_list = list(
+        db.execute(
+            select(FunDrawingTemplate)
+            .where(
+                FunDrawingTemplate.mode == "colouring",
+                FunDrawingTemplate.is_published.is_(True),
+                FunDrawingTemplate.class_min <= cls,
+                FunDrawingTemplate.class_max >= cls,
+            )
+            .order_by(FunDrawingTemplate.sort_order.asc(), FunDrawingTemplate.id.asc())
+        ).scalars().all()
+    )
+    tpl_idx = next((idx for idx, row in enumerate(tpl_list) if row.code == code), -1)
+    if tpl_idx < 0:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Drawing round not found.")
+    tpl = tpl_list[tpl_idx]
+    next_round_code = tpl_list[tpl_idx + 1].code if tpl_idx + 1 < len(tpl_list) else None
+
+    pr = db.execute(
+        select(FunStudentDrawingProgress).where(
+            FunStudentDrawingProgress.student_id == sid,
+            FunStudentDrawingProgress.template_code == tpl.code,
+        )
+    ).scalar_one_or_none()
+    if pr is None:
+        pr = FunStudentDrawingProgress(
+            student_id=sid,
+            template_code=tpl.code,
+            completed=False,
+            best_score=0,
+            interior_coverage_pct=0,
+            outside_spill_ratio=0.0,
+            attempts_count=0,
+            xp_awarded=0,
+            coins_awarded=0,
+        )
+        db.add(pr)
+
+    # Reject blank, sparse, or excessive random outside scribbling deterministically
+    not_blank = payload.colored_pixels_count >= 350 or payload.interior_coverage_pct >= 20
+    accepted = (
+        not_blank
+        and payload.interior_coverage_pct >= 25
+        and payload.outside_spill_ratio <= 0.65
+        and payload.score >= 60
+    )
+    effective_score = int(payload.score) if not_blank else 0
+
+    pr.attempts_count += 1
+    pr.interior_coverage_pct = max(int(pr.interior_coverage_pct or 0), int(payload.interior_coverage_pct))
+    pr.outside_spill_ratio = float(payload.outside_spill_ratio)
+    if accepted:
+        pr.best_score = max(int(pr.best_score or 0), effective_score)
+
+    saved_art_out: StudentArtworkOut | None = None
+    xp_earned = 0
+    coins_earned = 0
+
+    if accepted:
+        existing_art = db.execute(
+            select(FunStudentArtwork)
+            .where(
+                FunStudentArtwork.student_id == sid,
+                FunStudentArtwork.template_code == tpl.code,
+            )
+            .order_by(FunStudentArtwork.id.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+
+        if not pr.completed:
+            pr.completed = True
+            pr.completed_at = datetime.now(timezone.utc)
+            xp_earned = 20
+            coins_earned = 10
+            pr.xp_awarded += xp_earned
+            pr.coins_awarded += coins_earned
+            msg = f"Round completed ({effective_score}/100)! +{xp_earned} XP & +{coins_earned} Dino Coins!"
+        else:
+            msg = f"Awesome colouring ({effective_score}/100)! Artwork updated."
+
+        if existing_art is None:
+            existing_art = FunStudentArtwork(
+                student_id=sid,
+                title=tpl.title,
+                mode="colouring",
+                template_code=tpl.code,
+                canvas_data=payload.canvas_data,
+                thumbnail_url=payload.thumbnail_url,
+                xp_awarded=0,
+                coins_awarded=0,
+            )
+            db.add(existing_art)
+            db.flush()
+        else:
+            existing_art.canvas_data = payload.canvas_data
+            existing_art.thumbnail_url = payload.thumbnail_url
+
+        saved_art_out = StudentArtworkOut(
+            id=existing_art.id,
+            title=existing_art.title,
+            mode=existing_art.mode,
+            template_code=existing_art.template_code,
+            canvas_data=existing_art.canvas_data,
+            thumbnail_url=existing_art.thumbnail_url,
+            xp_awarded=existing_art.xp_awarded,
+            coins_awarded=existing_art.coins_awarded,
+            created_at=existing_art.created_at,
+            updated_at=existing_art.updated_at,
+        )
+    else:
+        if not not_blank:
+            msg = "Your canvas looks empty! Fill colours inside the picture before tapping Done."
+        elif payload.outside_spill_ratio > 0.65:
+            msg = "Try keeping most of your colours neatly inside the outline shapes!"
+        else:
+            msg = f"Nice start ({effective_score}/100)! Colour a few more parts inside to complete this round."
+
+    summary, _, _ = sync_student_rewards_and_progress(db, sid, cls)
+    db.commit()
+
+    return DrawingRoundCompleteResponse(
+        accepted=accepted,
+        completed=bool(pr.completed),
+        score=effective_score,
+        best_score=int(pr.best_score or 0),
+        next_round_code=next_round_code if accepted else None,
+        artwork=saved_art_out,
+        reward=FunRewardResult(
+            xp_earned=xp_earned,
+            coins_earned=coins_earned,
+            coins_balance=summary.coins_balance,
+            total_xp=summary.total_xp,
+            level=summary.level,
+            message=msg,
+        ),
     )
 
 

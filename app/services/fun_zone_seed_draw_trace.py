@@ -51,8 +51,8 @@ _GLYPH_STROKES_100: dict[str, list[dict[str, Any]]] = {
         {"label": "3", "points": [[32, 86], [68, 86]]},
     ],
     "J": [
-        {"label": "1", "points": [[32, 14], [72, 14]]},
-        {"label": "2", "points": [[60, 14], [60, 68], [46, 86], [28, 76]]},
+        {"label": "1", "points": [[58, 14], [58, 68], [44, 86], [28, 76]]},
+        {"label": "2", "points": [[34, 14], [76, 14]]},
     ],
     "K": [
         {"label": "1", "points": [[30, 14], [30, 86]]},
@@ -63,14 +63,14 @@ _GLYPH_STROKES_100: dict[str, list[dict[str, Any]]] = {
         {"label": "1", "points": [[30, 14], [30, 86], [74, 86]]},
     ],
     "M": [
-        {"label": "1", "points": [[22, 86], [22, 14]]},
-        {"label": "2", "points": [[22, 14], [50, 62], [78, 14]]},
+        {"label": "1", "points": [[22, 14], [22, 86]]},
+        {"label": "2", "points": [[22, 14], [50, 60], [78, 14]]},
         {"label": "3", "points": [[78, 14], [78, 86]]},
     ],
     "N": [
-        {"label": "1", "points": [[26, 86], [26, 14]]},
+        {"label": "1", "points": [[26, 14], [26, 86]]},
         {"label": "2", "points": [[26, 14], [74, 86]]},
-        {"label": "3", "points": [[74, 86], [74, 14]]},
+        {"label": "3", "points": [[74, 14], [74, 86]]},
     ],
     "O": [
         {"label": "1", "points": [[50, 14], [24, 30], [22, 54], [30, 78], [50, 86], [72, 76], [78, 50], [70, 24], [50, 14]]},
@@ -144,7 +144,7 @@ _GLYPH_STROKES_100: dict[str, list[dict[str, Any]]] = {
         {"label": "1", "points": [[24, 16], [76, 16], [40, 86]]},
     ],
     "8": [
-        {"label": "1", "points": [[50, 48], [32, 32], [50, 14], [68, 32], [50, 48], [28, 68], [50, 86], [72, 68], [50, 48]]},
+        {"label": "1", "points": [[50, 14], [30, 30], [50, 48], [70, 68], [50, 86], [30, 68], [50, 48], [70, 30], [50, 14]]},
     ],
     "9": [
         {"label": "1", "points": [[70, 36], [52, 16], [30, 28], [34, 48], [68, 48], [68, 86]]},
@@ -230,6 +230,80 @@ _TAMIL_TRACING = [
     ("த", "த - தாமரை (Lotus)", "த - தமிழ்", "flower"),
     ("ப", "ப - பந்து (Ball)", "ப - பறவை", "ball"),
 ]
+
+# Educationally authored multi-stroke vector paths for Tamil Uyir & Mei letters (0..100 grid)
+_TAMIL_STROKES_100: dict[str, list[dict[str, Any]]] = {
+    "அ": [
+        {"label": "1", "points": [[46, 34], [36, 26], [28, 36], [38, 46], [50, 38], [52, 22], [32, 22], [22, 46], [36, 68], [62, 66]]},
+        {"label": "2", "points": [[56, 46], [76, 46], [76, 22], [76, 78]]},
+    ],
+    "ஆ": [
+        {"label": "1", "points": [[42, 34], [32, 26], [24, 36], [34, 46], [46, 38], [46, 22], [26, 22], [20, 46], [34, 68], [58, 66]]},
+        {"label": "2", "points": [[52, 46], [70, 46], [70, 22], [70, 74]]},
+        {"label": "3", "points": [[70, 74], [52, 84], [36, 78]]},
+    ],
+    "இ": [
+        {"label": "1", "points": [[46, 32], [36, 24], [28, 34], [38, 44], [50, 36], [52, 20], [28, 22], [22, 48], [40, 68], [68, 66], [74, 44], [62, 34], [52, 54], [54, 82]]},
+    ],
+    "ஈ": [
+        {"label": "1", "points": [[26, 78], [26, 24], [74, 24], [74, 78]]},
+        {"label": "2", "points": [[48, 24], [48, 78]]},
+        {"label": "3", "points": [[42, 50], [34, 44], [28, 52], [38, 60], [44, 52]]},
+        {"label": "4", "points": [[68, 50], [60, 44], [54, 52], [64, 60], [70, 52]]},
+    ],
+    "உ": [
+        {"label": "1", "points": [[42, 34], [34, 24], [24, 34], [34, 46], [48, 38], [52, 20], [74, 24], [74, 52], [30, 76], [78, 76]]},
+    ],
+    "ஊ": [
+        {"label": "1", "points": [[36, 36], [28, 26], [20, 36], [28, 46], [40, 38], [44, 22], [62, 24], [62, 52], [24, 74], [62, 74]]},
+        {"label": "2", "points": [[66, 38], [80, 38], [80, 76], [64, 76]]},
+    ],
+    "எ": [
+        {"label": "1", "points": [[44, 46], [34, 38], [26, 48], [36, 58], [48, 48], [50, 26], [28, 24], [22, 52], [34, 76], [76, 76], [76, 24]]},
+    ],
+    "ஏ": [
+        {"label": "1", "points": [[44, 44], [34, 36], [26, 46], [36, 56], [48, 46], [50, 24], [28, 24], [22, 52], [34, 72], [76, 72], [76, 24]]},
+        {"label": "2", "points": [[76, 72], [64, 86]]},
+    ],
+    "ஐ": [
+        {"label": "1", "points": [[34, 48], [26, 40], [18, 50], [28, 60], [38, 50], [42, 32], [58, 32], [58, 54], [22, 74], [78, 74], [78, 28], [62, 26]]},
+    ],
+    "ஒ": [
+        {"label": "1", "points": [[46, 34], [36, 26], [28, 36], [38, 46], [50, 38], [52, 22], [28, 24], [24, 52], [44, 68], [68, 64], [72, 42], [60, 34], [52, 54], [52, 80], [74, 80], [74, 48]]},
+    ],
+    "ஓ": [
+        {"label": "1", "points": [[42, 34], [32, 26], [24, 36], [34, 46], [46, 38], [48, 22], [26, 24], [22, 52], [40, 66], [62, 62], [66, 42], [54, 34], [48, 54], [48, 76], [68, 76]]},
+        {"label": "2", "points": [[68, 76], [54, 86], [36, 82]]},
+    ],
+    "ஔ": [
+        {"label": "1", "points": [[36, 36], [28, 28], [20, 38], [30, 46], [40, 38], [42, 24], [24, 24], [22, 52], [38, 66], [54, 62], [54, 42], [44, 42], [44, 76], [60, 76]]},
+        {"label": "2", "points": [[64, 30], [78, 30], [78, 76], [64, 76], [64, 52], [78, 52]]},
+    ],
+    "ஃ": [
+        {"label": "1", "points": [[50, 22], [44, 28], [50, 34], [56, 28], [50, 22]]},
+        {"label": "2", "points": [[30, 62], [24, 68], [30, 74], [36, 68], [30, 62]]},
+        {"label": "3", "points": [[70, 62], [64, 68], [70, 74], [76, 68], [70, 62]]},
+    ],
+    "க": [
+        {"label": "1", "points": [[24, 26], [76, 26]]},
+        {"label": "2", "points": [[50, 26], [50, 78]]},
+        {"label": "3", "points": [[26, 48], [74, 48], [74, 72], [58, 78], [42, 72]]},
+    ],
+    "ச": [
+        {"label": "1", "points": [[30, 24], [72, 24], [72, 50], [28, 50], [28, 76], [74, 76]]},
+    ],
+    "ட": [
+        {"label": "1", "points": [[28, 22], [28, 78], [78, 78]]},
+    ],
+    "த": [
+        {"label": "1", "points": [[26, 26], [72, 26]]},
+        {"label": "2", "points": [[48, 26], [48, 76]]},
+        {"label": "3", "points": [[26, 48], [70, 48], [70, 76], [78, 84]]},
+    ],
+    "ப": [
+        {"label": "1", "points": [[26, 24], [26, 78], [74, 78], [74, 24]]},
+    ],
+}
 
 _SHAPE_TRACING = [
     ("Circle", "Circle Shape", "வட்டம்", "circle", [{"label": "1", "points": [[50, 14], [24, 28], [16, 52], [26, 76], [50, 86], [74, 76], [84, 52], [74, 28], [50, 14]]}]),
@@ -525,6 +599,7 @@ def seed_draw_and_trace(db: Session) -> None:
     # 1. English Uppercase A-Z
     for ch, en_hint, ta_hint, ill in _ALPHA_WORDS:
         code = f"trace_upper_{ch.lower()}"
+        up_guide = {"strokes": _GLYPH_STROKES_100.get(ch, []), "display_char": ch, "v": 3}
         if code not in existing_trace:
             db.add(
                 FunTracingItem(
@@ -534,7 +609,7 @@ def seed_draw_and_trace(db: Session) -> None:
                     word_hint=en_hint,
                     tamil_hint=ta_hint,
                     illustration_key=ill,
-                    stroke_guides_json={"strokes": _GLYPH_STROKES_100.get(ch, []), "display_char": ch},
+                    stroke_guides_json=up_guide,
                     difficulty=1,
                     language="en",
                     class_min=1,
@@ -544,6 +619,8 @@ def seed_draw_and_trace(db: Session) -> None:
                 )
             )
             existing_trace.add(code)
+        elif (existing_trace_rows[code].stroke_guides_json or {}).get("v") != 3:
+            existing_trace_rows[code].stroke_guides_json = up_guide
         t_order += 1
 
     # 2. English Lowercase a-z
@@ -574,10 +651,15 @@ def seed_draw_and_trace(db: Session) -> None:
             existing_trace_rows[code].stroke_guides_json = lo_guide
         t_order += 1
 
-    # 3. Tamil letters (single clean typographic guide; no overlapping generic polyline)
+    # 3. Tamil letters (authored multi-stroke directional vector paths with green start dots)
     for idx, (ch, hint_en, hint_ta, ill) in enumerate(_TAMIL_TRACING, start=1):
         code = f"trace_tamil_{idx:02d}"
-        ta_guide = {"strokes": [], "display_char": ch, "use_glyph_mask": True, "v": 2}
+        ta_guide = {
+            "strokes": _TAMIL_STROKES_100.get(ch, []),
+            "display_char": ch,
+            "use_glyph_mask": False,
+            "v": 3,
+        }
         if code not in existing_trace:
             db.add(
                 FunTracingItem(
@@ -597,19 +679,17 @@ def seed_draw_and_trace(db: Session) -> None:
                 )
             )
             existing_trace.add(code)
-        elif (existing_trace_rows[code].stroke_guides_json or {}).get("v") != 2:
+        elif (existing_trace_rows[code].stroke_guides_json or {}).get("v") != 3:
             existing_trace_rows[code].stroke_guides_json = ta_guide
         t_order += 1
 
     # 4. Numbers 0-100
     for num in range(0, 101):
         code = f"trace_num_{num}"
+        s_num = str(num)
+        num_strokes = _GLYPH_STROKES_100[s_num] if len(s_num) == 1 else _word_strokes(s_num)
+        num_guide = {"strokes": num_strokes, "display_char": s_num, "v": 3}
         if code not in existing_trace:
-            s_num = str(num)
-            if len(s_num) == 1:
-                strokes = _GLYPH_STROKES_100[s_num]
-            else:
-                strokes = _word_strokes(s_num)
             db.add(
                 FunTracingItem(
                     code=code,
@@ -618,7 +698,7 @@ def seed_draw_and_trace(db: Session) -> None:
                     word_hint=f"Number {s_num}",
                     tamil_hint=f"எண் {s_num}",
                     illustration_key="star" if num % 2 == 0 else "ball",
-                    stroke_guides_json={"strokes": strokes, "display_char": s_num},
+                    stroke_guides_json=num_guide,
                     difficulty=1 if num <= 20 else 2,
                     language="both",
                     class_min=1,
@@ -628,6 +708,8 @@ def seed_draw_and_trace(db: Session) -> None:
                 )
             )
             existing_trace.add(code)
+        elif (existing_trace_rows[code].stroke_guides_json or {}).get("v") != 3:
+            existing_trace_rows[code].stroke_guides_json = num_guide
         t_order += 1
 
     # 5. Shapes

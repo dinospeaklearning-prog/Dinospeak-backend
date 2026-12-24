@@ -6,7 +6,7 @@ from typing import Any
 import uuid
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -20,8 +20,13 @@ from app.models.fun_zone import (
     FunStory,
     FunStoryPage,
     FunStoryQuizQuestion,
+    FunStudentDrawingProgress,
+    FunStudentRhymeProgress,
+    FunStudentStoryProgress,
+    FunStudentTracingProgress,
     FunTracingItem,
 )
+from app.models.student import Student
 from app.schemas.fun_zone import (
     AdminRhymeUpsertRequest,
     AdminStoryUpsertRequest,
@@ -604,6 +609,76 @@ def admin_create_rhyme(
     return rhyme_to_out(row)
 
 
+@router.get("/progress-summary")
+def admin_fun_zone_student_progress(
+    db: Session = Depends(get_db),
+    _: dict[str, Any] = Depends(require_admin),
+) -> list[dict[str, Any]]:
+    """Return student-wise Fun Zone scores & completion counts across all 4 activities."""
+    students = list(db.execute(select(Student).order_by(Student.id.desc()).limit(100)).scalars().all())
+    if not students:
+        return []
+    sids = [s.id for s in students]
+
+    draw_done = dict(
+        db.execute(
+            select(FunStudentDrawingProgress.student_id, func.count(FunStudentDrawingProgress.id))
+            .where(FunStudentDrawingProgress.student_id.in_(sids), FunStudentDrawingProgress.completed.is_(True))
+            .group_by(FunStudentDrawingProgress.student_id)
+        ).all()
+    )
+    draw_avg = dict(
+        db.execute(
+            select(FunStudentDrawingProgress.student_id, func.avg(FunStudentDrawingProgress.best_score))
+            .where(FunStudentDrawingProgress.student_id.in_(sids), FunStudentDrawingProgress.completed.is_(True))
+            .group_by(FunStudentDrawingProgress.student_id)
+        ).all()
+    )
+    trace_done = dict(
+        db.execute(
+            select(FunStudentTracingProgress.student_id, func.count(FunStudentTracingProgress.id))
+            .where(FunStudentTracingProgress.student_id.in_(sids), FunStudentTracingProgress.completed.is_(True))
+            .group_by(FunStudentTracingProgress.student_id)
+        ).all()
+    )
+    story_done = dict(
+        db.execute(
+            select(FunStudentStoryProgress.student_id, func.count(FunStudentStoryProgress.id))
+            .where(FunStudentStoryProgress.student_id.in_(sids), FunStudentStoryProgress.read_completed.is_(True))
+            .group_by(FunStudentStoryProgress.student_id)
+        ).all()
+    )
+    story_avg = dict(
+        db.execute(
+            select(FunStudentStoryProgress.student_id, func.avg(FunStudentStoryProgress.quiz_score_percent))
+            .where(FunStudentStoryProgress.student_id.in_(sids), FunStudentStoryProgress.quiz_completed.is_(True))
+            .group_by(FunStudentStoryProgress.student_id)
+        ).all()
+    )
+    rhyme_done = dict(
+        db.execute(
+            select(FunStudentRhymeProgress.student_id, func.count(FunStudentRhymeProgress.id))
+            .where(FunStudentRhymeProgress.student_id.in_(sids), FunStudentRhymeProgress.listened_completed.is_(True))
+            .group_by(FunStudentRhymeProgress.student_id)
+        ).all()
+    )
+
+    return [
+        {
+            "student_id": s.id,
+            "student_name": s.full_name,
+            "class_level": s.class_level,
+            "drawing_completed": int(draw_done.get(s.id, 0)),
+            "drawing_avg_score": round(float(draw_avg.get(s.id) or 0)),
+            "tracing_completed": int(trace_done.get(s.id, 0)),
+            "stories_completed": int(story_done.get(s.id, 0)),
+            "story_quiz_avg": round(float(story_avg.get(s.id) or 0)),
+            "rhymes_completed": int(rhyme_done.get(s.id, 0)),
+        }
+        for s in students
+    ]
+
+
 @router.patch("/rhymes/{rhyme_id}", response_model=RhymeOut)
 def admin_update_rhyme(
     rhyme_id: int,
@@ -641,3 +716,73 @@ def admin_update_rhyme(
     db.commit()
     db.refresh(row)
     return rhyme_to_out(row)
+
+
+@router.get("/progress-summary")
+def admin_fun_zone_student_progress(
+    db: Session = Depends(get_db),
+    _: dict[str, Any] = Depends(require_admin),
+) -> list[dict[str, Any]]:
+    """Return student-wise Fun Zone scores & completion counts across all 4 activities."""
+    students = list(db.execute(select(Student).order_by(Student.id.desc()).limit(100)).scalars().all())
+    if not students:
+        return []
+    sids = [s.id for s in students]
+
+    draw_done = dict(
+        db.execute(
+            select(FunStudentDrawingProgress.student_id, func.count(FunStudentDrawingProgress.id))
+            .where(FunStudentDrawingProgress.student_id.in_(sids), FunStudentDrawingProgress.completed.is_(True))
+            .group_by(FunStudentDrawingProgress.student_id)
+        ).all()
+    )
+    draw_avg = dict(
+        db.execute(
+            select(FunStudentDrawingProgress.student_id, func.avg(FunStudentDrawingProgress.best_score))
+            .where(FunStudentDrawingProgress.student_id.in_(sids), FunStudentDrawingProgress.completed.is_(True))
+            .group_by(FunStudentDrawingProgress.student_id)
+        ).all()
+    )
+    trace_done = dict(
+        db.execute(
+            select(FunStudentTracingProgress.student_id, func.count(FunStudentTracingProgress.id))
+            .where(FunStudentTracingProgress.student_id.in_(sids), FunStudentTracingProgress.completed.is_(True))
+            .group_by(FunStudentTracingProgress.student_id)
+        ).all()
+    )
+    story_done = dict(
+        db.execute(
+            select(FunStudentStoryProgress.student_id, func.count(FunStudentStoryProgress.id))
+            .where(FunStudentStoryProgress.student_id.in_(sids), FunStudentStoryProgress.read_completed.is_(True))
+            .group_by(FunStudentStoryProgress.student_id)
+        ).all()
+    )
+    story_avg = dict(
+        db.execute(
+            select(FunStudentStoryProgress.student_id, func.avg(FunStudentStoryProgress.quiz_score_percent))
+            .where(FunStudentStoryProgress.student_id.in_(sids), FunStudentStoryProgress.quiz_completed.is_(True))
+            .group_by(FunStudentStoryProgress.student_id)
+        ).all()
+    )
+    rhyme_done = dict(
+        db.execute(
+            select(FunStudentRhymeProgress.student_id, func.count(FunStudentRhymeProgress.id))
+            .where(FunStudentRhymeProgress.student_id.in_(sids), FunStudentRhymeProgress.listened_completed.is_(True))
+            .group_by(FunStudentRhymeProgress.student_id)
+        ).all()
+    )
+
+    return [
+        {
+            "student_id": s.id,
+            "student_name": s.full_name,
+            "class_level": s.class_level,
+            "drawing_completed": int(draw_done.get(s.id, 0)),
+            "drawing_avg_score": round(float(draw_avg.get(s.id) or 0)),
+            "tracing_completed": int(trace_done.get(s.id, 0)),
+            "stories_completed": int(story_done.get(s.id, 0)),
+            "story_quiz_avg": round(float(story_avg.get(s.id) or 0)),
+            "rhymes_completed": int(rhyme_done.get(s.id, 0)),
+        }
+        for s in students
+    ]

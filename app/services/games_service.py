@@ -14,6 +14,7 @@ from app.models.adventure import (
 )
 from app.models.fun_zone import (
     FunStudentArtwork,
+    FunStudentDrawingProgress,
     FunStudentLessonProgress,
     FunStudentRhymeProgress,
     FunStudentStoryProgress,
@@ -1307,6 +1308,9 @@ def sync_student_rewards_and_progress(
     fun_art_rows = db.execute(
         select(FunStudentArtwork).where(FunStudentArtwork.student_id == student_id)
     ).scalars().all()
+    fun_draw_round_rows = db.execute(
+        select(FunStudentDrawingProgress).where(FunStudentDrawingProgress.student_id == student_id)
+    ).scalars().all()
     fun_lesson_rows = db.execute(
         select(FunStudentLessonProgress).where(FunStudentLessonProgress.student_id == student_id)
     ).scalars().all()
@@ -1322,6 +1326,7 @@ def sync_student_rewards_and_progress(
 
     fun_xp = (
         sum(r.xp_awarded for r in fun_art_rows)
+        + sum(r.xp_awarded for r in fun_draw_round_rows)
         + sum(r.xp_awarded for r in fun_lesson_rows)
         + sum(r.xp_awarded for r in fun_trace_rows)
         + sum(r.xp_awarded for r in fun_story_rows)
@@ -1329,6 +1334,7 @@ def sync_student_rewards_and_progress(
     )
     fun_coins = (
         sum(r.coins_awarded for r in fun_art_rows)
+        + sum(r.coins_awarded for r in fun_draw_round_rows)
         + sum(r.coins_awarded for r in fun_lesson_rows)
         + sum(r.coins_awarded for r in fun_trace_rows)
         + sum(r.coins_awarded for r in fun_story_rows)

@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 
 class FunZoneOverviewResponse(BaseModel):
     drawing_templates_count: int
+    drawing_completed_count: int = 0
     drawing_lessons_count: int
     my_artworks_count: int
     lessons_completed_count: int
@@ -23,6 +24,7 @@ class FunZoneOverviewResponse(BaseModel):
 class DrawingTemplateOut(BaseModel):
     id: int
     code: str
+    round_number: int = 1
     mode: str
     category: str
     title: str
@@ -35,6 +37,9 @@ class DrawingTemplateOut(BaseModel):
     class_max: int
     is_published: bool
     completed: bool = False
+    unlocked: bool = True
+    best_score: int = 0
+    attempts_count: int = 0
 
 
 class StudentArtworkOut(BaseModel):
@@ -77,6 +82,26 @@ class FunRewardResult(BaseModel):
 
 class SaveArtworkResponse(BaseModel):
     artwork: StudentArtworkOut
+    reward: FunRewardResult
+
+
+class DrawingRoundCompleteRequest(BaseModel):
+    canvas_data: str = Field(min_length=10, max_length=4_500_000)
+    thumbnail_url: str = Field(min_length=10, max_length=1_500_000)
+    score: int = Field(ge=0, le=100)
+    interior_coverage_pct: int = Field(ge=0, le=100)
+    outside_spill_ratio: float = Field(default=0.0, ge=0.0, le=1.0)
+    distinct_colors_count: int = Field(default=1, ge=0, le=50)
+    colored_pixels_count: int = Field(default=0, ge=0, le=5_000_000)
+
+
+class DrawingRoundCompleteResponse(BaseModel):
+    accepted: bool
+    completed: bool
+    score: int
+    best_score: int
+    next_round_code: str | None = None
+    artwork: StudentArtworkOut | None = None
     reward: FunRewardResult
 
 

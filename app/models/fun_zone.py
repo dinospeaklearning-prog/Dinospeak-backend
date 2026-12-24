@@ -301,6 +301,32 @@ class FunStudentLessonProgress(Base):
     )
 
 
+class FunStudentDrawingProgress(Base):
+    """Tracks round-by-round Drawing & Colouring completion, best score, coverage, and once-only rewards."""
+
+    __tablename__ = "fun_student_drawing_progress"
+    __table_args__ = (
+        UniqueConstraint("student_id", "template_code", name="uq_fun_student_draw_round"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    student_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("students.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    template_code: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
+    completed: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    best_score: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default="0")
+    interior_coverage_pct: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default="0")
+    outside_spill_ratio: Mapped[float] = mapped_column(Float, nullable=False, server_default="0.0")
+    attempts_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    xp_awarded: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    coins_awarded: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
 class FunMediaBlob(Base):
     """Persistent PostgreSQL binary backing for Admin-uploaded Fun Zone images, audio, and cartoon videos."""
 
