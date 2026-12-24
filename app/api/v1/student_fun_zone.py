@@ -209,118 +209,129 @@ def get_fun_zone_overview(
     db: Session = Depends(get_db),
     student: dict[str, Any] = Depends(require_student),
 ) -> FunZoneOverviewResponse:
-    ensure_fun_zone_seeded(db)
     sid, cls = _student_ctx(student)
 
-    tpl_cnt = int(
-        db.execute(
-            select(func.count(FunDrawingTemplate.id)).where(
+    def _run_overview_query() -> Any:
+        story_filter = [
+            FunStory.is_published.is_(True),
+            FunStory.class_min <= cls,
+            FunStory.class_max >= cls,
+        ]
+        if language in ("en", "ta"):
+            story_filter.append(FunStory.language_mode == language)
+
+        rhyme_filter = [
+            FunRhyme.is_published.is_(True),
+            FunRhyme.class_min <= cls,
+            FunRhyme.class_max >= cls,
+        ]
+        if language in ("en", "ta"):
+            rhyme_filter.append(FunRhyme.language == language)
+
+        story_subq = select(FunStory.id).where(*story_filter)
+        rhyme_subq = select(FunRhyme.id).where(*rhyme_filter)
+
+        stmt = select(
+            select(func.count(FunDrawingTemplate.id))
+            .where(
                 FunDrawingTemplate.is_published.is_(True),
                 FunDrawingTemplate.mode == "colouring",
                 FunDrawingTemplate.class_min <= cls,
                 FunDrawingTemplate.class_max >= cls,
             )
-        ).scalar_one()
-    )
-    draw_done = int(
-        db.execute(
-            select(func.count(FunStudentDrawingProgress.id)).where(
+            .scalar_subquery()
+            .label("tpl_cnt"),
+            select(func.count(FunStudentDrawingProgress.id))
+            .where(
                 FunStudentDrawingProgress.student_id == sid,
                 FunStudentDrawingProgress.completed.is_(True),
             )
-        ).scalar_one()
-    )
-    lesson_cnt = int(
-        db.execute(
-            select(func.count(FunDrawingTemplate.id)).where(
+            .scalar_subquery()
+            .label("draw_done"),
+            select(func.count(FunDrawingTemplate.id))
+            .where(
                 FunDrawingTemplate.is_published.is_(True),
                 FunDrawingTemplate.mode == "lesson",
                 FunDrawingTemplate.class_min <= cls,
                 FunDrawingTemplate.class_max >= cls,
             )
-        ).scalar_one()
-    )
-    art_cnt = int(
-        db.execute(
-            select(func.count(FunStudentArtwork.id)).where(FunStudentArtwork.student_id == sid)
-        ).scalar_one()
-    )
-    lessons_done = int(
-        db.execute(
-            select(func.count(FunStudentLessonProgress.id)).where(FunStudentLessonProgress.student_id == sid)
-        ).scalar_one()
-    )
-    trace_total = int(
-        db.execute(
-            select(func.count(FunTracingItem.id)).where(
+            .scalar_subquery()
+            .label("lesson_cnt"),
+            select(func.count(FunStudentArtwork.id))
+            .where(FunStudentArtwork.student_id == sid)
+            .scalar_subquery()
+            .label("art_cnt"),
+            select(func.count(FunStudentLessonProgress.id))
+            .where(FunStudentLessonProgress.student_id == sid)
+            .scalar_subquery()
+            .label("lessons_done"),
+            select(func.count(FunTracingItem.id))
+            .where(
                 FunTracingItem.is_published.is_(True),
                 FunTracingItem.class_min <= cls,
                 FunTracingItem.class_max >= cls,
             )
-        ).scalar_one()
-    )
-    trace_done = int(
-        db.execute(
-            select(func.count(FunStudentTracingProgress.id)).where(
+            .scalar_subquery()
+            .label("trace_total"),
+            select(func.count(FunStudentTracingProgress.id))
+            .where(
                 FunStudentTracingProgress.student_id == sid,
                 FunStudentTracingProgress.completed.is_(True),
             )
-        ).scalar_one()
-    )
-
-    story_filter = [
-        FunStory.is_published.is_(True),
-        FunStory.class_min <= cls,
-        FunStory.class_max >= cls,
-    ]
-    if language in ("en", "ta"):
-        story_filter.append(FunStory.language_mode == language)
-    story_ids = list(db.execute(select(FunStory.id).where(*story_filter)).scalars().all())
-    story_total = len(story_ids)
-    story_done = int(
-        db.execute(
-            select(func.count(FunStudentStoryProgress.id)).where(
+            .scalar_subquery()
+            .label("trace_done"),
+            select(func.count(FunStory.id))
+            .where(*story_filter)
+            .scalar_subquery()
+            .label("story_total"),
+            select(func.count(FunStudentStoryProgress.id))
+            .where(
                 FunStudentStoryProgress.student_id == sid,
-                FunStudentStoryProgress.story_id.in_(story_ids or [-1]),
+                FunStudentStoryProgress.story_id.in_(story_subq),
                 FunStudentStoryProgress.read_completed.is_(True),
             )
-        ).scalar_one()
-    )
-
-    rhyme_filter = [
-        FunRhyme.is_published.is_(True),
-        FunRhyme.class_min <= cls,
-        FunRhyme.class_max >= cls,
-    ]
-    if language in ("en", "ta"):
-        rhyme_filter.append(FunRhyme.language == language)
-    rhyme_ids = list(db.execute(select(FunRhyme.id).where(*rhyme_filter)).scalars().all())
-    rhyme_total = len(rhyme_ids)
-    rhyme_done = int(
-        db.execute(
-            select(func.count(FunStudentRhymeProgress.id)).where(
+            .scalar_subquery()
+            .label("story_done"),
+            select(func.count(FunRhyme.id))
+            .where(*rhyme_filter)
+            .scalar_subquery()
+            .label("rhyme_total"),
+            select(func.count(FunStudentRhymeProgress.id))
+            .where(
                 FunStudentRhymeProgress.student_id == sid,
-                FunStudentRhymeProgress.rhyme_id.in_(rhyme_ids or [-1]),
+                FunStudentRhymeProgress.rhyme_id.in_(rhyme_subq),
                 FunStudentRhymeProgress.listened_completed.is_(True),
             )
-        ).scalar_one()
-    )
+            .scalar_subquery()
+            .label("rhyme_done"),
+        )
+        return db.execute(stmt).one()
+
+    row = _run_overview_query()
+    if (
+        int(row.tpl_cnt or 0) == 0
+        or int(row.trace_total or 0) == 0
+        or int(row.story_total or 0) == 0
+        or int(row.rhyme_total or 0) == 0
+    ):
+        ensure_fun_zone_seeded(db)
+        row = _run_overview_query()
 
     summary, _, _ = sync_student_rewards_and_progress(db, sid, cls)
     db.commit()
 
     return FunZoneOverviewResponse(
-        drawing_templates_count=tpl_cnt,
-        drawing_completed_count=draw_done,
-        drawing_lessons_count=lesson_cnt,
-        my_artworks_count=art_cnt,
-        lessons_completed_count=lessons_done,
-        tracing_total_count=trace_total,
-        tracing_completed_count=trace_done,
-        stories_total_count=story_total,
-        stories_completed_count=story_done,
-        rhymes_total_count=rhyme_total,
-        rhymes_completed_count=rhyme_done,
+        drawing_templates_count=int(row.tpl_cnt or 0),
+        drawing_completed_count=int(row.draw_done or 0),
+        drawing_lessons_count=int(row.lesson_cnt or 0),
+        my_artworks_count=int(row.art_cnt or 0),
+        lessons_completed_count=int(row.lessons_done or 0),
+        tracing_total_count=int(row.trace_total or 0),
+        tracing_completed_count=int(row.trace_done or 0),
+        stories_total_count=int(row.story_total or 0),
+        stories_completed_count=int(row.story_done or 0),
+        rhymes_total_count=int(row.rhyme_total or 0),
+        rhymes_completed_count=int(row.rhyme_done or 0),
         coins_balance=summary.coins_balance,
         total_xp=summary.total_xp,
         level=summary.level,
