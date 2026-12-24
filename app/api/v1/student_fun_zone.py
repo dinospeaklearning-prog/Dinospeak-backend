@@ -258,7 +258,10 @@ def get_fun_zone_overview(
             .scalar_subquery()
             .label("lesson_cnt"),
             select(func.count(FunStudentArtwork.id))
-            .where(FunStudentArtwork.student_id == sid)
+            .where(
+                FunStudentArtwork.student_id == sid,
+                FunStudentArtwork.mode != "legacy_drawing_reset",
+            )
             .scalar_subquery()
             .label("art_cnt"),
             select(func.count(FunStudentLessonProgress.id))
@@ -376,10 +379,12 @@ def get_drawing_catalog(
 
     artworks = db.execute(
         select(FunStudentArtwork)
-        .where(FunStudentArtwork.student_id == sid)
+        .where(
+            FunStudentArtwork.student_id == sid,
+            FunStudentArtwork.mode != "legacy_drawing_reset",
+        )
         .order_by(FunStudentArtwork.updated_at.desc(), FunStudentArtwork.id.desc())
     ).scalars().all()
-    existing_art_codes = {a.template_code for a in artworks if a.template_code}
 
     templates: list[DrawingTemplateOut] = []
     lessons: list[DrawingTemplateOut] = []
@@ -411,10 +416,9 @@ def get_drawing_catalog(
         else:
             colour_round_idx += 1
             pr = draw_prog_by_code.get(it.code)
-            has_legacy_art = it.code in existing_art_codes
-            is_done = bool((pr and pr.completed) or has_legacy_art)
-            unlocked = colour_round_idx == 1 or prev_round_done or is_done
-            best_sc = int(pr.best_score if pr else (80 if has_legacy_art else 0))
+            is_done = bool(pr and pr.completed)
+            unlocked = colour_round_idx == 1 or prev_round_done
+            best_sc = int(pr.best_score if pr else 0)
             templates.append(
                 DrawingTemplateOut(
                     id=it.id,
@@ -437,7 +441,7 @@ def get_drawing_catalog(
                     attempts_count=int(pr.attempts_count if pr else 0),
                 )
             )
-            prev_round_done = is_done
+            prev_round_done = bool(prev_round_done and is_done)
 
     return DrawingCatalogResponse(
         templates=templates,
@@ -484,7 +488,10 @@ def save_student_artwork(
     else:
         existing_cnt = int(
             db.execute(
-                select(func.count(FunStudentArtwork.id)).where(FunStudentArtwork.student_id == sid)
+                select(func.count(FunStudentArtwork.id)).where(
+                    FunStudentArtwork.student_id == sid,
+                    FunStudentArtwork.mode != "legacy_drawing_reset",
+                )
             ).scalar_one()
         )
         # Meaningful creative reward without spamming infinite coins (first 15 artworks earn XP/Coins)
@@ -682,6 +689,7 @@ def evaluate_and_complete_drawing_round(
             .where(
                 FunStudentArtwork.student_id == sid,
                 FunStudentArtwork.template_code == tpl.code,
+                FunStudentArtwork.mode == "colouring",
             )
             .order_by(FunStudentArtwork.id.desc())
             .limit(1)
@@ -1199,6 +1207,7 @@ def evaluate_and_complete_drawing_round(
             .where(
                 FunStudentArtwork.student_id == sid,
                 FunStudentArtwork.template_code == tpl.code,
+                FunStudentArtwork.mode == "colouring",
             )
             .order_by(FunStudentArtwork.id.desc())
             .limit(1)

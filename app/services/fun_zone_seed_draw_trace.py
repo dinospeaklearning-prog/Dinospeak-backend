@@ -363,14 +363,13 @@ def _word_strokes(word: str) -> list[dict[str, Any]]:
 
 
 COLOURING_TEMPLATES_DATA: list[tuple[str, str, str, str, str, str]] = [
-    # Dinosaurs (3)
-    ("draw_dino_happy", "dinosaurs", "Happy Baby Dino", "மகிழ்ச்சியான டைனோ", "Friendly cute dinosaur in sunlit meadow", "dino_happy"),
-    ("draw_dino_stego", "dinosaurs", "Spiky Stegosaurus", "முள் டைனோசர்", "Gentle dinosaur with big back plates", "dino_stego"),
-    ("draw_dino_longneck", "dinosaurs", "Long-Neck Bronto", "நீண்ட கழுத்து டைனோ", "Tall dino reaching leafy treetops", "dino_bronto"),
-    # Animals (3)
-    ("draw_animal_lion", "animals", "Brave Jungle Lion", "சிங்கம்", "Smiling lion with fluffy mane", "animal_lion"),
-    ("draw_animal_cat", "animals", "Playful Kitty Cat", "விளையாட்டு பூனை", "Cute sitting kitten with whiskers", "animal_cat"),
-    ("draw_animal_elephant", "animals", "Friendly Elephant", "யானை", "Little elephant raising its trunk", "animal_elephant"),
+    # Rounds 1-5 matching approved visual order + remaining rounds 6-30
+    ("draw_dino_happy", "dinosaurs", "Happy Baby Dino", "மகிழ்ச்சியான டைனோ", "Draw and colour a cute baby dino.", "dino_happy"),
+    ("draw_dino_stego", "dinosaurs", "Spiky Stegosaurus", "முள் டைனோசர்", "Draw and colour the stegosaurus.", "dino_stego"),
+    ("draw_animal_elephant", "animals", "Friendly Elephant", "யானை", "Draw and colour a friendly elephant.", "animal_elephant"),
+    ("draw_animal_lion", "animals", "Brave Jungle Lion", "சிங்கம்", "Draw and colour a brave lion.", "animal_lion"),
+    ("draw_animal_cat", "animals", "Playful Kitty Cat", "விளையாட்டு பூனை", "Draw and colour a playful kitten.", "animal_cat"),
+    ("draw_dino_longneck", "dinosaurs", "Long-Neck Bronto", "நீண்ட கழுத்து டைனோ", "Tall dino reaching leafy treetops.", "dino_bronto"),
     # Birds (3)
     ("draw_bird_owl", "birds", "Wise Little Owl", "ஆந்தை", "Big-eyed owl perched on a branch", "bird_owl"),
     ("draw_bird_parrot", "birds", "Jungle Parrot", "பச்சைக் கிளி", "Tropical bird with spread tail feathers", "bird_parrot"),
