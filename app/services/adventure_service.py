@@ -5,7 +5,7 @@ import re
 from typing import Any
 
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from app.models.adventure import (
     AdventureRound,
@@ -180,14 +180,11 @@ def _stars_for_score(score_percent: int, passed: bool) -> int:
     return 1
 
 
-def ensure_adventure_world_seeded(db: Session) -> list[AdventureRound]:
+def ensure_adventure_world_seeded(db: Session, *, load_full: bool = True) -> list[AdventureRound]:
     """Ensure Rounds 1..100 exist idempotently without modifying existing admin edits."""
-    existing_rows = db.execute(
-        select(AdventureRound).order_by(AdventureRound.round_number.asc())
-    ).scalars().all()
-    existing_nums = {r.round_number for r in existing_rows}
-
-    if len(existing_nums) < 100:
+    existing_count = int(db.execute(select(func.count(AdventureRound.id))).scalar_one() or 0)
+    if existing_count < 100:
+        existing_nums = set(db.execute(select(AdventureRound.round_number)).scalars().all())
         added = False
         for seed in build_all_100_round_seeds():
             if seed["round_number"] not in existing_nums:
@@ -195,11 +192,25 @@ def ensure_adventure_world_seeded(db: Session) -> list[AdventureRound]:
                 added = True
         if added:
             db.commit()
-            existing_rows = db.execute(
-                select(AdventureRound).order_by(AdventureRound.round_number.asc())
-            ).scalars().all()
 
-    return list(existing_rows)
+    stmt = select(AdventureRound).order_by(AdventureRound.round_number.asc())
+    if not load_full:
+        stmt = stmt.options(
+            load_only(
+                AdventureRound.id,
+                AdventureRound.round_number,
+                AdventureRound.world_number,
+                AdventureRound.world_name,
+                AdventureRound.world_theme,
+                AdventureRound.title,
+                AdventureRound.activity_type,
+                AdventureRound.is_published,
+                AdventureRound.min_pass_score,
+                AdventureRound.xp_reward,
+                AdventureRound.points_reward,
+            )
+        )
+    return list(db.execute(stmt).scalars().all())
 
 
 def ensure_student_adventure_state(
@@ -403,7 +414,7 @@ def get_student_adventure_map(
     student_name: str,
     class_level: int,
 ) -> AdventureMapResponse:
-    rounds = ensure_adventure_world_seeded(db)
+    rounds = ensure_adventure_world_seeded(db, load_full=False)
     state = ensure_student_adventure_state(db, student_id)
     progress, reward_badges, _ = sync_student_rewards_and_progress(db, student_id, class_level)
     db.commit()
