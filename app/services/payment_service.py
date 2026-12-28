@@ -196,7 +196,6 @@ def serialize_student_payment_config(cfg: PaymentSettings) -> StudentPaymentConf
         online_unavailable_reason=reason,
         payment_instructions=cfg.payment_instructions or "",
         receipt_footer_note=cfg.receipt_footer_note or "",
-        razorpay_disabled=True,
     )
 
 

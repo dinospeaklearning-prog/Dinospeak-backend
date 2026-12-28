@@ -13,8 +13,6 @@ class PaymentConfigStatusOut(BaseModel):
     payment_enabled: bool = False
     gateway_ready: bool = False
     mode: str = "upi_offline_manual"
-    razorpay_disabled: bool = True
-    razorpay_key_id: str | None = None
     currency: str = "INR"
     online_upi_ready: bool = False
     online_upi_enabled: bool = True
@@ -42,8 +40,8 @@ class AdminPaymentTransactionOut(BaseModel):
     course_name: str
     batch_id: int | None
     batch_name: str | None
-    razorpay_order_id: str | None = None
-    razorpay_payment_id: str | None = None
+    external_order_ref: str | None = None
+    external_payment_ref: str | None = None
     amount_inr: int
     currency: str = "INR"
     status: str
@@ -106,7 +104,6 @@ class StudentPaymentConfigOut(BaseModel):
     online_unavailable_reason: str | None = None
     payment_instructions: str
     receipt_footer_note: str
-    razorpay_disabled: bool = True
 
 
 class AdminPaymentSettingsOut(StudentPaymentConfigOut):

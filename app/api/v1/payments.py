@@ -166,8 +166,6 @@ def get_public_payment_config(
         payment_enabled=bool(ready or cfg.offline_payment_enabled),
         gateway_ready=ready,
         mode="upi_offline_manual",
-        razorpay_disabled=True,
-        razorpay_key_id=None,
         currency="INR",
         online_upi_ready=ready,
         online_upi_enabled=bool(cfg.online_upi_enabled),
@@ -215,41 +213,6 @@ def get_configured_qr_image(
         content=blob.data,
         media_type=blob.content_type or "image/png",
         headers={"Cache-Control": "public, max-age=300"},
-    )
-
-
-# ── DEPRECATED RAZORPAY ENDPOINTS (DISABLED SAFELY) ──────────────────────────
-
-
-@router.post("/payments/razorpay/create-order")
-def disabled_razorpay_create_order() -> None:
-    raise HTTPException(
-        status_code=status.HTTP_410_GONE,
-        detail="Razorpay checkout has been disabled. Use Direct UPI QR or Offline Institution payment.",
-    )
-
-
-@router.post("/payments/razorpay/verify")
-def disabled_razorpay_verify() -> None:
-    raise HTTPException(
-        status_code=status.HTTP_410_GONE,
-        detail="Razorpay verification has been disabled. Payments use Admin verification.",
-    )
-
-
-@router.post("/payments/razorpay/mark-status")
-def disabled_razorpay_mark_status() -> None:
-    raise HTTPException(
-        status_code=status.HTTP_410_GONE,
-        detail="Razorpay gateway is disabled.",
-    )
-
-
-@router.post("/payments/razorpay/webhook")
-def disabled_razorpay_webhook() -> None:
-    raise HTTPException(
-        status_code=status.HTTP_410_GONE,
-        detail="Razorpay webhook is disabled.",
     )
 
 
@@ -1273,8 +1236,8 @@ def admin_list_payment_ledger(
                 course_name=crs.name if crs else f"Course #{tx.course_id}",
                 batch_id=batch.id if batch else None,
                 batch_name=batch.batch_name if batch else None,
-                razorpay_order_id=tx.razorpay_order_id,
-                razorpay_payment_id=tx.razorpay_payment_id,
+                external_order_ref=tx.razorpay_order_id,
+                external_payment_ref=tx.razorpay_payment_id,
                 amount_inr=int(tx.amount_paise or 0) // 100,
                 currency=tx.currency or "INR",
                 status=tx.payment_status,
@@ -1309,8 +1272,8 @@ def admin_list_payment_ledger(
                 course_name=crs.name if crs else f"Course #{reg.course_id}",
                 batch_id=batch.id if batch else None,
                 batch_name=batch.batch_name if batch else None,
-                razorpay_order_id=reg.latest_order_id,
-                razorpay_payment_id=reg.latest_payment_id,
+                external_order_ref=reg.latest_order_id,
+                external_payment_ref=reg.latest_payment_id,
                 amount_inr=int(reg.fee_amount_snapshot or (crs.fee_amount if crs else 0) or 0),
                 currency="INR",
                 status=pstat,

@@ -85,16 +85,16 @@ def test_complete_upi_offline_coupon_verification_and_reports_flow() -> None:
     stu2_hdr, stu2_id = _register_student(f"s2_{tag}", cls=6)
     tea_hdr, tea_id = _teacher_headers(admin_hdr, tag)
 
-    # 1. Verify initial ₹1 fee on all 4 starter courses & Razorpay routes cleanly disabled
+    # 1. Verify initial ₹1 fee on all 4 starter courses & no active legacy gateway routes
     courses = client.get("/api/v1/student/courses", headers=stu1_hdr).json()
     by_code = {c["code"]: c for c in courses}
     for code in ("vedic_maths", "abacus", "phonics", "chess"):
         assert code in by_code
         assert by_code[code]["fee_amount"] == 1
 
-    assert client.post("/api/v1/payments/razorpay/create-order").status_code == 410
-    assert client.post("/api/v1/payments/razorpay/verify").status_code == 410
-    assert client.post("/api/v1/payments/razorpay/webhook").status_code == 410
+    assert client.post("/api/v1/payments/razorpay/create-order").status_code == 404
+    assert client.post("/api/v1/payments/razorpay/verify").status_code == 404
+    assert client.post("/api/v1/payments/razorpay/webhook").status_code == 404
 
     # Direct unpaid /join blocked for paid ₹1 course
     vedic = by_code["vedic_maths"]
@@ -104,7 +104,7 @@ def test_complete_upi_offline_coupon_verification_and_reports_flow() -> None:
 
     # 2. Initial unconfigured UPI state fails safely without blocking offline
     cfg_init = client.get("/api/v1/payments/config").json()
-    assert cfg_init["razorpay_disabled"] is True
+    assert cfg_init["mode"] == "upi_offline_manual"
     assert cfg_init["online_upi_ready"] is False
 
     # Upload proof first as student1
