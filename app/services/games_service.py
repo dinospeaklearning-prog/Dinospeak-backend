@@ -1,3 +1,4 @@
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import re
@@ -28,6 +29,7 @@ from app.models.student import Student
 from app.models.study import AIStudyNote, Chapter, Subject
 from app.schemas.games import (
     ActivityProgressOut,
+    DailyActivityItemOut,
     GameAnswerItem,
     GameChallengeOut,
     GameItemFeedbackOut,
@@ -1075,14 +1077,16 @@ def sync_student_rewards_and_progress(
     catalog = ensure_reward_catalog(db)
     rewards_by_code = {r.code: r for r in catalog}
 
-    quiz_stats = db.execute(
+    quiz_rows = db.execute(
         select(
-            func.count(StudentQuizAttempt.id),
-            func.coalesce(func.max(StudentQuizAttempt.score_percent), 0),
-            func.coalesce(func.sum(StudentQuizAttempt.stars_earned), 0),
+            StudentQuizAttempt.score_percent,
+            StudentQuizAttempt.stars_earned,
+            StudentQuizAttempt.submitted_at,
         ).where(StudentQuizAttempt.student_id == student_id)
-    ).one()
-    quiz_count, quiz_best, quiz_stars = int(quiz_stats[0]), int(quiz_stats[1]), int(quiz_stats[2])
+    ).all()
+    quiz_count = len(quiz_rows)
+    quiz_best = max((int(r[0]) for r in quiz_rows), default=0)
+    quiz_stars = sum(int(r[1]) for r in quiz_rows)
 
     speaking_rows = db.execute(
         select(SpeakingAttempt).where(SpeakingAttempt.student_id == student_id)
@@ -1143,25 +1147,58 @@ def sync_student_rewards_and_progress(
     mod_stars = sum(r.stars_earned for r in mod_records)
     has_perfect_game = has_perfect_game or any(r.best_score_percent == 100 for r in mod_records)
 
-    activity_dates = set()
-    for (dt,) in db.execute(
-        select(StudentQuizAttempt.submitted_at).where(StudentQuizAttempt.student_id == student_id)
-    ).all():
-        if dt is not None:
-            activity_dates.add(dt.astimezone(timezone.utc).date())
-    for s in speaking_rows:
-        if s.created_at is not None:
-            activity_dates.add(s.created_at.astimezone(timezone.utc).date())
-    for g in game_rows:
-        if g.created_at is not None:
-            activity_dates.add(g.created_at.astimezone(timezone.utc).date())
-    for rec in adv_records:
-        if rec.last_attempted_at is not None:
-            activity_dates.add(rec.last_attempted_at.astimezone(timezone.utc).date())
-    for mrec in mod_records:
-        if mrec.last_attempted_at is not None:
-            activity_dates.add(mrec.last_attempted_at.astimezone(timezone.utc).date())
+    fun_art_rows = db.execute(
+        select(FunStudentArtwork).where(FunStudentArtwork.student_id == student_id)
+    ).scalars().all()
+    fun_draw_round_rows = db.execute(
+        select(FunStudentDrawingProgress).where(FunStudentDrawingProgress.student_id == student_id)
+    ).scalars().all()
+    fun_lesson_rows = db.execute(
+        select(FunStudentLessonProgress).where(FunStudentLessonProgress.student_id == student_id)
+    ).scalars().all()
+    fun_trace_rows = db.execute(
+        select(FunStudentTracingProgress).where(FunStudentTracingProgress.student_id == student_id)
+    ).scalars().all()
+    fun_story_rows = db.execute(
+        select(FunStudentStoryProgress).where(FunStudentStoryProgress.student_id == student_id)
+    ).scalars().all()
+    fun_rhyme_rows = db.execute(
+        select(FunStudentRhymeProgress).where(FunStudentRhymeProgress.student_id == student_id)
+    ).scalars().all()
 
+    activity_by_date: Counter[Any] = Counter()
+
+    def _track_dt(dt: datetime | None) -> None:
+        if dt is not None:
+            utc_dt = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+            activity_by_date[utc_dt.date()] += 1
+
+    for _, _, dt in quiz_rows:
+        _track_dt(dt)
+    for s in speaking_rows:
+        _track_dt(s.created_at)
+    for g in game_rows:
+        _track_dt(g.created_at)
+    for rec in adv_records:
+        _track_dt(rec.last_attempted_at)
+    for mrec in mod_records:
+        _track_dt(mrec.last_attempted_at)
+    for fa in fun_art_rows:
+        _track_dt(fa.created_at)
+    for fd in fun_draw_round_rows:
+        if fd.attempts_count > 0:
+            _track_dt(fd.completed_at or fd.updated_at)
+    for ft in fun_trace_rows:
+        if ft.completed:
+            _track_dt(getattr(ft, "updated_at", None) or getattr(ft, "completed_at", None))
+    for fs in fun_story_rows:
+        if fs.read_completed or fs.quiz_completed:
+            _track_dt(getattr(fs, "updated_at", None))
+    for fr in fun_rhyme_rows:
+        if fr.listened_completed or fr.sing_along_completed:
+            _track_dt(getattr(fr, "updated_at", None))
+
+    activity_dates = set(activity_by_date.keys())
     today_utc = datetime.now(timezone.utc).date()
     streak_anchor = today_utc if today_utc in activity_dates else (today_utc - timedelta(days=1))
     streak_days = 0
@@ -1305,24 +1342,6 @@ def sync_student_rewards_and_progress(
             newly_unlocked_out.append(item)
 
     total_stars = quiz_stars + speaking_stars + game_stars + adv_stars + mod_stars
-    fun_art_rows = db.execute(
-        select(FunStudentArtwork).where(FunStudentArtwork.student_id == student_id)
-    ).scalars().all()
-    fun_draw_round_rows = db.execute(
-        select(FunStudentDrawingProgress).where(FunStudentDrawingProgress.student_id == student_id)
-    ).scalars().all()
-    fun_lesson_rows = db.execute(
-        select(FunStudentLessonProgress).where(FunStudentLessonProgress.student_id == student_id)
-    ).scalars().all()
-    fun_trace_rows = db.execute(
-        select(FunStudentTracingProgress).where(FunStudentTracingProgress.student_id == student_id)
-    ).scalars().all()
-    fun_story_rows = db.execute(
-        select(FunStudentStoryProgress).where(FunStudentStoryProgress.student_id == student_id)
-    ).scalars().all()
-    fun_rhyme_rows = db.execute(
-        select(FunStudentRhymeProgress).where(FunStudentRhymeProgress.student_id == student_id)
-    ).scalars().all()
 
     fun_xp = (
         sum(r.xp_awarded for r in fun_art_rows)
@@ -1448,12 +1467,38 @@ def sync_student_rewards_and_progress(
 
     lessons_total = published_topics_count if class_level <= 9 else published_notes_count
     lessons_completed = (
-        min(distinct_quiz_topics, published_topics_count)
-        if class_level <= 9 and published_topics_count > 0
-        else distinct_quiz_topics
+        min(distinct_quiz_topics, lessons_total)
+        if lessons_total > 0
+        else 0
     )
     practice_completed = speaking_count + game_count + mod_completed_count
     practice_target = max(10, practice_completed if practice_completed > 10 else 10)
+
+    # Genuine Accuracy & Mastery computed exclusively from actual assessed scores
+    assessed_scores: list[int] = [
+        *[int(r[0]) for r in quiz_rows],
+        *[int(s.accuracy_score) for s in speaking_rows],
+        *[int(g.score_percent) for g in game_rows],
+        *[int(r.best_score_percent) for r in adv_records if r.attempts_count > 0],
+        *[int(r.best_score_percent) for r in mod_records if r.attempts_count > 0],
+        *[int(r.best_score) for r in fun_draw_round_rows if r.attempts_count > 0 and r.best_score > 0],
+        *[int(r.quiz_score_percent) for r in fun_story_rows if r.quiz_completed],
+    ]
+    assessed_count = len(assessed_scores)
+    accuracy_percent = round(sum(assessed_scores) / assessed_count) if assessed_count > 0 else 0
+
+    daily_goal_completed = int(activity_by_date.get(today_utc, 0))
+    daily_goal_target = 5
+    weekly_activity: list[DailyActivityItemOut] = []
+    for offset in range(6, -1, -1):
+        day_d = today_utc - timedelta(days=offset)
+        weekly_activity.append(
+            DailyActivityItemOut(
+                date=day_d.isoformat(),
+                day_label=day_d.strftime("%a"),
+                count=int(activity_by_date.get(day_d, 0)),
+            )
+        )
 
     summary = UnifiedProgressSummary(
         total_xp=total_xp,
@@ -1475,6 +1520,11 @@ def sync_student_rewards_and_progress(
         lessons_total=lessons_total,
         practice_completed=practice_completed,
         practice_target=practice_target,
+        accuracy_percent=accuracy_percent,
+        assessed_count=assessed_count,
+        daily_goal_completed=daily_goal_completed,
+        daily_goal_target=daily_goal_target,
+        weekly_activity=weekly_activity,
         activities=activities,
     )
     return summary, badge_out_list, newly_unlocked_out

@@ -106,6 +106,12 @@ class ShopBuyResponse(BaseModel):
     message: str
 
 
+class DailyActivityItemOut(BaseModel):
+    date: str
+    day_label: str
+    count: int = 0
+
+
 class UnifiedProgressSummary(BaseModel):
     total_xp: int
     available_xp: int = 0
@@ -126,6 +132,11 @@ class UnifiedProgressSummary(BaseModel):
     lessons_total: int = 0
     practice_completed: int = 0
     practice_target: int = 10
+    accuracy_percent: int = 0
+    assessed_count: int = 0
+    daily_goal_completed: int = 0
+    daily_goal_target: int = 5
+    weekly_activity: list[DailyActivityItemOut] = Field(default_factory=list)
     activities: list[ActivityProgressOut]
 
 
