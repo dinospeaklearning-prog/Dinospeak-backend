@@ -43,7 +43,7 @@ DEFAULT_COURSES_CATALOG: list[dict[str, Any]] = [
         ],
         "illustration_key": "vedic_maths",
         "duration_label": "8 Weeks • Interactive Live",
-        "fee_amount": 1499,
+        "fee_amount": 1,
         "sort_order": 1,
     },
     {
@@ -64,7 +64,7 @@ DEFAULT_COURSES_CATALOG: list[dict[str, Any]] = [
         ],
         "illustration_key": "abacus",
         "duration_label": "10 Weeks • Interactive Live",
-        "fee_amount": 1499,
+        "fee_amount": 1,
         "sort_order": 2,
     },
     {
@@ -85,7 +85,7 @@ DEFAULT_COURSES_CATALOG: list[dict[str, Any]] = [
         ],
         "illustration_key": "phonics",
         "duration_label": "8 Weeks • Interactive Live",
-        "fee_amount": 1299,
+        "fee_amount": 1,
         "sort_order": 3,
     },
     {
@@ -106,7 +106,7 @@ DEFAULT_COURSES_CATALOG: list[dict[str, Any]] = [
         ],
         "illustration_key": "chess",
         "duration_label": "12 Weeks • Interactive Live",
-        "fee_amount": 1699,
+        "fee_amount": 1,
         "sort_order": 4,
     },
 ]
@@ -224,16 +224,17 @@ def assign_student_to_batch_tx(
         )
 
     if reg.status == "pending_payment" or (
-        reg.enrollment_mode == "paid_online" and (not reg.payment_verified or reg.payment_status != "paid")
+        reg.enrollment_mode in ("paid_online", "paid_offline", "zero_fee_coupon")
+        and (not reg.payment_verified or reg.payment_status not in ("paid", "waived"))
     ):
         raise HTTPException(
             status_code=status.HTTP_402_PAYMENT_REQUIRED,
-            detail="Student cannot be allocated to a batch until online course fee payment is verified.",
+            detail="Student cannot be allocated to a batch until course fee payment or zero-fee enrollment is verified by Admin.",
         )
-    if payment_enabled and reg.payment_required and (not reg.payment_verified or reg.payment_status != "paid"):
+    if reg.payment_required and (not reg.payment_verified or reg.payment_status not in ("paid", "waived")):
         raise HTTPException(
             status_code=status.HTTP_402_PAYMENT_REQUIRED,
-            detail="Verified Razorpay payment is required before batch allocation while payment mode is active.",
+            detail="Admin payment verification is required before batch allocation.",
         )
 
     active_mem = db.execute(

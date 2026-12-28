@@ -89,6 +89,10 @@ def test_complete_course_batch_live_access_and_audio_security() -> None:
     abacus_id = names["Abacus"]["id"]
     phonics_id = names["Phonics"]["id"]
 
+    # Set fee_amount=0 during free-join live-classroom batch regression test (paid flows covered in test_payment_system_complete)
+    for cid_free in (vm_id, abacus_id, phonics_id):
+        assert client.patch(f"/api/v1/admin/courses/{cid_free}", headers=adm, json={"fee_amount": 0}).status_code == 200
+
     # 2. Direct Join Course + duplicate guard + multi-course registration
     j1 = client.post(f"/api/v1/student/courses/{vm_id}/join", headers=s_a_hdr)
     assert j1.status_code == 200
@@ -353,3 +357,7 @@ def test_complete_course_batch_live_access_and_audio_security() -> None:
     active_ids = {t["id"] for t in t_body["items"]}
     assert t1_id in active_ids and t2_id in active_ids
     assert all(t["is_active"] is True for t in t_body["items"])
+
+    # Restore default ₹1 fees cleanly so shared-DB test suites always observe ₹1 initial fees
+    for cid_free in (vm_id, abacus_id, phonics_id):
+        assert client.patch(f"/api/v1/admin/courses/{cid_free}", headers=adm, json={"fee_amount": 1}).status_code == 200

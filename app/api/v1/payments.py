@@ -1,15 +1,31 @@
-"""Razorpay Checkout Order Creation, Payment Signature Verification, Webhook & Admin Payment Management APIs."""
+"""API routes for DinoSpeak Direct UPI QR, Offline Payments, Coupons, Admin Verification, Receipts & Reports."""
 
-import json
+from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    HTTPException,
+    Query,
+    Response,
+    UploadFile,
+    status,
+)
+from fastapi.responses import StreamingResponse
+from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
-from app.core.security import require_admin, require_student
+from app.core.security import (
+    bearer_scheme,
+    decode_verified_token,
+    require_admin,
+    require_student,
+)
 from app.db.session import get_db
 from app.models.courses import (
     Course,
@@ -17,655 +33,1332 @@ from app.models.courses import (
     CoursePaymentTransaction,
     CourseRegistration,
 )
+from app.models.payments import (
+    CoursePaymentSubmission,
+    DiscountCoupon,
+    PaymentAuditLog,
+    PaymentMediaBlob,
+    PaymentReceipt,
+    PaymentSettings,
+)
 from app.models.student import Student
 from app.schemas.payments import (
-    AdminManualMigrationPolicyRequest,
-    AdminPaymentConfigStatusOut,
-    AdminPaymentLedgerRowOut,
+    AdminMigrationPolicyRequest,
+    AdminMigrationPolicyResponse,
+    AdminPaymentDashboardOut,
+    AdminPaymentSettingsOut,
+    AdminPaymentSettingsUpdateRequest,
+    AdminPaymentSubmissionsPageOut,
+    AdminPaymentTransactionOut,
+    AdminRecordOfflineRequest,
     AdminRefundUpdateRequest,
-    PaymentGatewayPublicConfigOut,
-    RazorpayCreateOrderRequest,
-    RazorpayCreateOrderResponse,
-    RazorpayMarkStatusRequest,
-    RazorpayVerifyPaymentRequest,
-    RazorpayVerifyPaymentResponse,
+    AdminRejectPaymentRequest,
+    AdminReportSummaryOut,
+    AdminStudentBriefOptionOut,
+    AdminVerifyPaymentRequest,
+    CouponCreateRequest,
+    CouponOut,
+    CouponUpdateRequest,
+    CourseFeeSettingOut,
+    PaymentAuditLogOut,
+    PaymentConfigStatusOut,
+    PaymentProofUploadOut,
+    PaymentReceiptOut,
+    PaymentSubmissionOut,
+    StudentCouponValidateOut,
+    StudentCouponValidateRequest,
+    StudentCoursePaymentStatusOut,
+    StudentPaymentQuoteOut,
+    StudentSubmitOfflinePaymentRequest,
+    StudentSubmitOnlinePaymentRequest,
+    StudentSubmitZeroFeeRequest,
 )
-from app.services.razorpay_service import (
-    create_razorpay_order_remote,
-    fetch_razorpay_payment_remote,
-    utc_now,
-    validate_razorpay_ready,
-    verify_checkout_hmac_signature,
-    verify_webhook_hmac_signature,
+from app.services.courses_service import ensure_default_courses_seeded
+from app.services.payment_service import (
+    build_admin_payment_dashboard,
+    build_excel_report,
+    build_pdf_report,
+    build_receipt_pdf,
+    build_report_summary,
+    ensure_payment_settings,
+    evaluate_coupon_for_student,
+    evaluate_online_upi_ready,
+    generate_upi_qr_svg_data_uri,
+    get_student_course_payment_status,
+    inspect_uploaded_image,
+    log_payment_audit,
+    serialize_coupon,
+    serialize_receipt,
+    serialize_student_payment_config,
+    serialize_submission,
+    student_code,
+    submit_payment_tx,
+    validate_upi_id,
+    verify_and_approve_submission_tx,
+    reject_submission_tx,
+    build_upi_deep_link,
 )
 
-router = APIRouter(tags=["payments-razorpay"])
+router = APIRouter(tags=["payments"])
 
 
-def _student_code(student_id: int) -> str:
-    return f"STD{student_id:04d}"
-
-
-# ── PUBLIC / STUDENT GATEWAY CONFIG ─────────────────────────────────────────
-
-
-@router.get("/payments/config", response_model=PaymentGatewayPublicConfigOut)
-def get_payment_gateway_config(
-    settings: Settings = Depends(get_settings),
-) -> PaymentGatewayPublicConfigOut:
-    """Return non-secret payment availability state so frontend chooses Manual vs Razorpay Checkout safely."""
-    ready, msg = validate_razorpay_ready(settings)
-    return PaymentGatewayPublicConfigOut(
-        payment_enabled=bool(settings.PAYMENT_ENABLED),
-        gateway_ready=ready,
-        mode="razorpay_checkout" if (settings.PAYMENT_ENABLED and ready) else "manual_temporary",
-        razorpay_key_id=settings.RAZORPAY_KEY_ID.strip() if (settings.PAYMENT_ENABLED and ready) else None,
-        currency=(settings.RAZORPAY_CURRENCY or "INR").upper(),
-        message=msg,
-    )
-
-
-# ── STUDENT RAZORPAY CHECKOUT WORKFLOW ──────────────────────────────────────
-
-
-@router.post("/payments/razorpay/create-order", response_model=RazorpayCreateOrderResponse)
-def student_create_razorpay_order(
-    payload: RazorpayCreateOrderRequest,
+def _require_student_or_admin(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: Session = Depends(get_db),
-    student_claims: dict[str, Any] = Depends(require_student),
     settings: Settings = Depends(get_settings),
-) -> RazorpayCreateOrderResponse:
-    if not settings.PAYMENT_ENABLED:
+) -> dict[str, Any]:
+    if credentials is None or credentials.scheme.lower() != "bearer":
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Online payment is disabled (PAYMENT_ENABLED=false). Use Join Course directly during temporary manual mode.",
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required.",
+            headers={"WWW-Authenticate": "Bearer"},
         )
-    ready, msg = validate_razorpay_ready(settings)
-    if not ready:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=msg)
-
-    sid = int(student_claims["student_id"])
-    student = db.get(Student, sid)
-    course = db.get(Course, payload.course_id)
-    if student is None:
-        raise HTTPException(status_code=404, detail="Student account not found.")
-    if course is None or not course.is_active:
-        raise HTTPException(status_code=404, detail="Course not found or inactive.")
-    if int(course.fee_amount or 0) <= 0:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Course fee must be configured (> ₹0) by Admin before online Razorpay checkout.",
-        )
-
-    reg = db.execute(
-        select(CourseRegistration).where(
-            CourseRegistration.student_id == sid,
-            CourseRegistration.course_id == course.id,
-        )
-    ).scalar_one_or_none()
-
-    if reg is not None and (
-        reg.payment_verified
-        or reg.payment_status == "paid"
-        or reg.status == "enrolled"
-        or (reg.status == "waiting_batch" and reg.enrollment_mode == "manual_unpaid")
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="You are already registered or paid for this course.",
-        )
-
-    amount_inr = int(course.fee_amount)
-    amount_paise = amount_inr * 100
-    currency = (course.currency or settings.RAZORPAY_CURRENCY or "INR").upper()
-
-    if reg is None:
-        reg = CourseRegistration(
-            student_id=sid,
-            course_id=course.id,
-            status="pending_payment",
-            batch_id=None,
-            authorized_by_admin=False,
-            payment_required=True,
-            payment_verified=False,
-            enrollment_mode="paid_online",
-            payment_status="pending",
-            refund_status="none",
-            fee_amount_snapshot=amount_inr,
-        )
-        db.add(reg)
-        db.flush()
-    else:
-        reg.status = "pending_payment"
-        reg.payment_required = True
-        reg.payment_verified = False
-        reg.enrollment_mode = "paid_online"
-        reg.payment_status = "pending"
-        reg.fee_amount_snapshot = amount_inr
-
-    receipt = f"dino_{sid}_{course.id}_{uuid4().hex[:6]}"
-    rz_order = create_razorpay_order_remote(
-        settings,
-        amount_paise=amount_paise,
-        currency=currency,
-        receipt=receipt,
-        notes={
-            "student_id": str(sid),
-            "student_code": _student_code(sid),
-            "course_id": str(course.id),
-            "course_name": course.name,
-            "registration_id": str(reg.id),
-        },
-    )
-    order_id = str(rz_order.get("id") or "").strip()
-    if not order_id:
-        raise HTTPException(status_code=502, detail="Razorpay did not return a valid order_id.")
-
-    tx = CoursePaymentTransaction(
-        student_id=sid,
-        course_id=course.id,
-        registration_id=reg.id,
-        razorpay_order_id=order_id,
-        receipt=receipt,
-        amount_paise=int(rz_order.get("amount") or amount_paise),
-        currency=str(rz_order.get("currency") or currency).upper(),
-        payment_status="created",
-        verification_status="unverified",
-        refund_status="none",
-        raw_metadata_json={"order_status": rz_order.get("status"), "course_name": course.name},
-    )
-    db.add(tx)
-    reg.latest_order_id = order_id
-    db.commit()
-    db.refresh(tx)
-
-    return RazorpayCreateOrderResponse(
-        transaction_id=tx.id,
-        registration_id=reg.id,
-        order_id=order_id,
-        amount_paise=tx.amount_paise,
-        amount_inr=amount_inr,
-        currency=tx.currency,
-        key_id=settings.RAZORPAY_KEY_ID.strip(),
-        course_id=course.id,
-        course_name=course.name,
-        course_duration=course.duration_label or "8 Weeks",
-        student_id=sid,
-        student_name=student.full_name,
-        student_email=student.email,
-        student_phone=student.phone_number,
-        payment_status=tx.payment_status,
+    payload = decode_verified_token(credentials.credentials, settings)
+    role = payload.get("role")
+    if role == "admin":
+        return require_admin(credentials=credentials, db=db, settings=settings)
+    if role == "student":
+        return require_student(credentials=credentials, settings=settings)
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Student or Admin authorization required for payment proofs and receipts.",
     )
 
 
-@router.post("/payments/razorpay/verify", response_model=RazorpayVerifyPaymentResponse)
-def student_verify_razorpay_payment(
-    payload: RazorpayVerifyPaymentRequest,
+def _student_id_code(student_id: int) -> str:
+    return student_code(student_id)
+
+
+# ── PUBLIC / SHARED SAFE CONFIG & QR IMAGE ───────────────────────────────────
+
+
+@router.get("/payments/config", response_model=PaymentConfigStatusOut)
+def get_public_payment_config(
     db: Session = Depends(get_db),
-    student_claims: dict[str, Any] = Depends(require_student),
-    settings: Settings = Depends(get_settings),
-) -> RazorpayVerifyPaymentResponse:
-    if not settings.PAYMENT_ENABLED:
-        raise HTTPException(status_code=400, detail="Payment verification is disabled (PAYMENT_ENABLED=false).")
-    ready, msg = validate_razorpay_ready(settings)
-    if not ready:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=msg)
+) -> PaymentConfigStatusOut:
+    cfg = ensure_payment_settings(db)
+    ready, reason = evaluate_online_upi_ready(cfg)
 
-    sid = int(student_claims["student_id"])
-    tx = db.execute(
-        select(CoursePaymentTransaction).where(
-            CoursePaymentTransaction.razorpay_order_id == payload.razorpay_order_id.strip()
-        )
-    ).scalar_one_or_none()
-    if tx is None or tx.student_id != sid or tx.course_id != payload.course_id:
-        raise HTTPException(status_code=404, detail="Matching Razorpay order transaction not found for student.")
-
-    course = db.get(Course, tx.course_id)
-    reg = db.get(CourseRegistration, tx.registration_id) if tx.registration_id else None
-    if reg is None:
-        reg = db.execute(
-            select(CourseRegistration).where(
-                CourseRegistration.student_id == sid,
-                CourseRegistration.course_id == tx.course_id,
+    manual_cnt = int(
+        db.execute(
+            select(func.count(CourseRegistration.id)).where(
+                CourseRegistration.enrollment_mode == "manual_unpaid",
+                CourseRegistration.payment_verified.is_(False),
+                CourseRegistration.status.in_(["waiting_batch", "enrolled"]),
             )
-        ).scalar_one_or_none()
-    if course is None or reg is None:
-        raise HTTPException(status_code=404, detail="Course registration record not found.")
+        ).scalar_one()
+    )
+    paid_cnt = int(
+        db.execute(
+            select(func.count(CourseRegistration.id)).where(
+                CourseRegistration.payment_verified.is_(True),
+            )
+        ).scalar_one()
+    )
+    pend_cnt = int(
+        db.execute(
+            select(func.count(CoursePaymentSubmission.id)).where(
+                CoursePaymentSubmission.verification_status == "pending_verification"
+            )
+        ).scalar_one()
+    )
+    return PaymentConfigStatusOut(
+        payment_enabled=bool(ready or cfg.offline_payment_enabled),
+        gateway_ready=ready,
+        mode="upi_offline_manual",
+        razorpay_disabled=True,
+        razorpay_key_id=None,
+        currency="INR",
+        online_upi_ready=ready,
+        online_upi_enabled=bool(cfg.online_upi_enabled),
+        offline_payment_enabled=bool(cfg.offline_payment_enabled),
+        institution_name=cfg.institution_name or "DinoSpeak Academy",
+        upi_id=cfg.upi_id or "",
+        account_holder_name=cfg.account_holder_name or "",
+        qr_configured=bool(cfg.qr_image_blob_id),
+        qr_image_url=f"/api/v1/payments/qr-image/{cfg.qr_image_blob_id}" if cfg.qr_image_blob_id else None,
+        qr_mismatch_warning=cfg.qr_mismatch_warning or "",
+        online_unavailable_reason=reason,
+        status_message=(
+            reason
+            if not ready and cfg.online_upi_enabled
+            else "Direct UPI QR & Offline Admin Verification active."
+        ),
+        manual_unpaid_enrollments_count=manual_cnt,
+        paid_verified_enrollments_count=paid_cnt,
+        pending_verification_count=pend_cnt,
+    )
 
-    # Idempotent replay protection
-    if (
-        tx.verification_status == "verified"
-        and tx.payment_status == "captured"
-        and tx.razorpay_payment_id == payload.razorpay_payment_id.strip()
-    ):
-        return RazorpayVerifyPaymentResponse(
-            verified=True,
-            idempotent=True,
-            transaction_id=tx.id,
-            registration_id=reg.id,
-            course_id=course.id,
-            course_name=course.name,
-            order_id=tx.razorpay_order_id or "",
-            payment_id=tx.razorpay_payment_id or "",
-            amount_paise=tx.amount_paise,
-            currency=tx.currency,
-            payment_status="paid",
-            enrollment_status=reg.status,
-            message="Payment already verified! Waiting for Admin batch and teacher allocation.",
-        )
 
-    # Duplicate payment_id protection across different orders
-    dup_pay = db.execute(
-        select(CoursePaymentTransaction).where(
-            CoursePaymentTransaction.razorpay_payment_id == payload.razorpay_payment_id.strip(),
-            CoursePaymentTransaction.id != tx.id,
+@router.get("/admin/payments/config-status", response_model=PaymentConfigStatusOut)
+def admin_get_payment_config_status(
+    db: Session = Depends(get_db),
+    _: dict[str, Any] = Depends(require_admin),
+) -> PaymentConfigStatusOut:
+    return get_public_payment_config(db=db)
+
+
+@router.get("/payments/qr-image/{blob_id}")
+def get_configured_qr_image(
+    blob_id: int,
+    db: Session = Depends(get_db),
+) -> Response:
+    blob = db.execute(
+        select(PaymentMediaBlob).where(
+            PaymentMediaBlob.id == blob_id,
+            PaymentMediaBlob.kind == "qr_scanner",
         )
     ).scalar_one_or_none()
-    if dup_pay is not None:
-        raise HTTPException(status_code=409, detail="Duplicate Razorpay payment reference detected.")
-
-    # 1. Verify HMAC-SHA256 Checkout Signature
-    sig_ok = verify_checkout_hmac_signature(
-        order_id=payload.razorpay_order_id,
-        payment_id=payload.razorpay_payment_id,
-        signature=payload.razorpay_signature,
-        key_secret=settings.RAZORPAY_KEY_SECRET,
+    if blob is None:
+        raise HTTPException(status_code=404, detail="QR image not found.")
+    return Response(
+        content=blob.data,
+        media_type=blob.content_type or "image/png",
+        headers={"Cache-Control": "public, max-age=300"},
     )
-    if not sig_ok:
-        tx.razorpay_payment_id = payload.razorpay_payment_id.strip()
-        tx.razorpay_signature = payload.razorpay_signature.strip()
-        tx.payment_status = "failed"
-        tx.verification_status = "signature_failed"
-        tx.gateway_error = "Razorpay HMAC signature mismatch."
-        reg.payment_verified = False
-        reg.payment_status = "failed"
-        db.commit()
-        raise HTTPException(status_code=400, detail="Payment signature verification failed.")
 
-    # 2. Authoritative Razorpay Payment Capture + Amount + Currency check
-    rz_payment = fetch_razorpay_payment_remote(settings, payment_id=payload.razorpay_payment_id)
-    remote_order_id = str(rz_payment.get("order_id") or "").strip()
-    remote_status = str(rz_payment.get("status") or "").strip().lower()
-    remote_amount = int(rz_payment.get("amount") or -1)
-    remote_currency = str(rz_payment.get("currency") or "").strip().upper()
-    remote_method = str(rz_payment.get("method") or "").strip().lower() or None
 
-    if remote_order_id != (tx.razorpay_order_id or "").strip():
-        tx.payment_status = "failed"
-        tx.verification_status = "signature_failed"
-        tx.gateway_error = "Payment order_id mismatch on gateway check."
-        reg.payment_status = "failed"
-        db.commit()
-        raise HTTPException(status_code=400, detail="Payment order mismatch.")
+# ── DEPRECATED RAZORPAY ENDPOINTS (DISABLED SAFELY) ──────────────────────────
 
-    if remote_amount != tx.amount_paise or remote_currency != tx.currency.upper():
-        tx.payment_status = "failed"
-        tx.verification_status = "signature_failed"
-        tx.gateway_error = f"Amount/currency mismatch: expected {tx.amount_paise} {tx.currency}, got {remote_amount} {remote_currency}."
-        reg.payment_status = "failed"
-        db.commit()
-        raise HTTPException(status_code=400, detail="Course fee amount verification failed.")
 
-    if remote_status != "captured":
-        tx.razorpay_payment_id = payload.razorpay_payment_id.strip()
-        tx.razorpay_signature = payload.razorpay_signature.strip()
-        tx.payment_method = remote_method
-        tx.payment_status = "authorized" if remote_status == "authorized" else "pending"
-        tx.verification_status = "unverified"
-        tx.gateway_error = f"Gateway payment status is '{remote_status}', waiting for captured state."
-        reg.payment_verified = False
-        reg.payment_status = "pending"
-        db.commit()
-        raise HTTPException(
-            status_code=400,
-            detail=f"Payment is currently '{remote_status}' and not yet captured.",
-        )
+@router.post("/payments/razorpay/create-order")
+def disabled_razorpay_create_order() -> None:
+    raise HTTPException(
+        status_code=status.HTTP_410_GONE,
+        detail="Razorpay checkout has been disabled. Use Direct UPI QR or Offline Institution payment.",
+    )
 
-    now = utc_now()
-    tx.razorpay_payment_id = payload.razorpay_payment_id.strip()
-    tx.razorpay_signature = payload.razorpay_signature.strip()
-    tx.payment_method = remote_method
-    tx.payment_status = "captured"
-    tx.verification_status = "verified"
-    tx.gateway_error = ""
-    tx.paid_at = now
-    tx.verified_at = now
 
-    # Enrollment confirmation (NEVER auto-assigns batch; moves to Waiting for Batch Allocation)
-    reg.payment_required = True
-    reg.payment_verified = True
-    reg.enrollment_mode = "paid_online"
-    reg.payment_status = "paid"
-    reg.payment_reference = tx.razorpay_payment_id
-    reg.latest_order_id = tx.razorpay_order_id
-    reg.latest_payment_id = tx.razorpay_payment_id
-    reg.paid_at = now
-    if reg.status in ("pending_payment", "inactive", ""):
-        reg.status = "waiting_batch"
-
-    db.commit()
-    return RazorpayVerifyPaymentResponse(
-        verified=True,
-        idempotent=False,
-        transaction_id=tx.id,
-        registration_id=reg.id,
-        course_id=course.id,
-        course_name=course.name,
-        order_id=tx.razorpay_order_id or "",
-        payment_id=tx.razorpay_payment_id or "",
-        amount_paise=tx.amount_paise,
-        currency=tx.currency,
-        payment_status="paid",
-        enrollment_status=reg.status,
-        message="Payment verified! Enrollment confirmed — Waiting for Batch Allocation.",
+@router.post("/payments/razorpay/verify")
+def disabled_razorpay_verify() -> None:
+    raise HTTPException(
+        status_code=status.HTTP_410_GONE,
+        detail="Razorpay verification has been disabled. Payments use Admin verification.",
     )
 
 
 @router.post("/payments/razorpay/mark-status")
-def student_mark_razorpay_checkout_outcome(
-    payload: RazorpayMarkStatusRequest,
-    db: Session = Depends(get_db),
-    student_claims: dict[str, Any] = Depends(require_student),
-) -> dict[str, Any]:
-    """Record client cancellation/failure accurately without ever touching verified/paid rows."""
-    sid = int(student_claims["student_id"])
-    tx = db.execute(
-        select(CoursePaymentTransaction).where(
-            CoursePaymentTransaction.razorpay_order_id == payload.razorpay_order_id.strip(),
-            CoursePaymentTransaction.student_id == sid,
-            CoursePaymentTransaction.course_id == payload.course_id,
-        )
-    ).scalar_one_or_none()
-    if tx is None:
-        raise HTTPException(status_code=404, detail="Transaction order not found.")
-    if tx.verification_status == "verified" and tx.payment_status == "captured":
-        return {"updated": False, "status": "captured", "message": "Verified payment cannot be downgraded."}
-
-    tx.payment_status = payload.status
-    if payload.reason:
-        tx.gateway_error = payload.reason[:400]
-
-    reg = db.get(CourseRegistration, tx.registration_id) if tx.registration_id else None
-    if reg is not None and not reg.payment_verified and reg.status == "pending_payment":
-        reg.payment_status = payload.status
-    db.commit()
-    return {"updated": True, "payment_status": tx.payment_status}
-
-
-# ── SERVER-TO-SERVER RAZORPAY WEBHOOK ───────────────────────────────────────
+def disabled_razorpay_mark_status() -> None:
+    raise HTTPException(
+        status_code=status.HTTP_410_GONE,
+        detail="Razorpay gateway is disabled.",
+    )
 
 
 @router.post("/payments/razorpay/webhook")
-async def razorpay_webhook_handler(
-    request: Request,
-    x_razorpay_signature: str | None = Header(default=None, alias="X-Razorpay-Signature"),
-    x_razorpay_event_id: str | None = Header(default=None, alias="X-Razorpay-Event-Id"),
+def disabled_razorpay_webhook() -> None:
+    raise HTTPException(
+        status_code=status.HTTP_410_GONE,
+        detail="Razorpay webhook is disabled.",
+    )
+
+
+# ── AUTHENTICATED PROOF & RECEIPT ACCESS (STUDENT OWNER OR ADMIN ONLY) ───────
+
+
+@router.get("/payments/proof/{submission_id}")
+def download_payment_proof_image(
+    submission_id: int,
     db: Session = Depends(get_db),
-    settings: Settings = Depends(get_settings),
-) -> dict[str, Any]:
-    """Verify Razorpay Webhook HMAC-SHA256 signature over raw request bytes and apply idempotent state updates."""
-    if not settings.PAYMENT_ENABLED or not (settings.RAZORPAY_WEBHOOK_SECRET or "").strip():
+    actor: dict[str, Any] = Depends(_require_student_or_admin),
+) -> Response:
+    sub = db.get(CoursePaymentSubmission, submission_id)
+    if sub is None or not sub.proof_blob_id:
+        raise HTTPException(status_code=404, detail="Payment proof image not found.")
+    if actor.get("role") == "student" and int(actor["student_id"]) != int(sub.student_id):
+        raise HTTPException(status_code=403, detail="You can only view your own uploaded payment proof.")
+    blob = db.get(PaymentMediaBlob, sub.proof_blob_id)
+    if blob is None:
+        raise HTTPException(status_code=404, detail="Proof binary missing.")
+    return Response(
+        content=blob.data,
+        media_type=blob.content_type or "image/png",
+        headers={
+            "Cache-Control": "private, no-store",
+            "Content-Disposition": f'inline; filename="{blob.filename or "proof.png"}"',
+        },
+    )
+
+
+@router.get("/payments/receipt/{receipt_number}", response_model=PaymentReceiptOut)
+def get_payment_receipt_details(
+    receipt_number: str,
+    db: Session = Depends(get_db),
+    actor: dict[str, Any] = Depends(_require_student_or_admin),
+) -> PaymentReceiptOut:
+    rec = db.execute(
+        select(PaymentReceipt).where(PaymentReceipt.receipt_number == receipt_number.strip())
+    ).scalar_one_or_none()
+    if rec is None:
+        raise HTTPException(status_code=404, detail="Official payment receipt not found.")
+    if actor.get("role") == "student" and int(actor["student_id"]) != int(rec.student_id):
+        raise HTTPException(status_code=403, detail="You can only access your own payment receipt.")
+    return serialize_receipt(db, rec)
+
+
+@router.get("/payments/receipt/{receipt_number}/pdf")
+def download_payment_receipt_pdf(
+    receipt_number: str,
+    db: Session = Depends(get_db),
+    actor: dict[str, Any] = Depends(_require_student_or_admin),
+) -> StreamingResponse:
+    rec = db.execute(
+        select(PaymentReceipt).where(PaymentReceipt.receipt_number == receipt_number.strip())
+    ).scalar_one_or_none()
+    if rec is None:
+        raise HTTPException(status_code=404, detail="Official payment receipt not found.")
+    if actor.get("role") == "student" and int(actor["student_id"]) != int(rec.student_id):
+        raise HTTPException(status_code=403, detail="You can only download your own payment receipt.")
+    dto = serialize_receipt(db, rec)
+    pdf_bytes = build_receipt_pdf(dto)
+    return StreamingResponse(
+        iter([pdf_bytes]),
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{dto.receipt_number}.pdf"',
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
+# ── STUDENT COURSE PAYMENT ENDPOINTS ─────────────────────────────────────────
+
+
+@router.get("/student/payments/quote/{course_id}", response_model=StudentPaymentQuoteOut)
+def student_get_payment_quote(
+    course_id: int,
+    coupon_code: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+    student: dict[str, Any] = Depends(require_student),
+) -> StudentPaymentQuoteOut:
+    ensure_default_courses_seeded(db)
+    sid = int(student["student_id"])
+    course = db.get(Course, course_id)
+    if course is None or not course.is_active:
+        raise HTTPException(status_code=404, detail="Course not found or inactive.")
+    cfg = ensure_payment_settings(db)
+    cfg_dto = serialize_student_payment_config(cfg)
+
+    orig_fee = max(0, int(course.fee_amount or 0))
+    coupon_eval: StudentCouponValidateOut | None = None
+    disc_amt = 0
+    final_amt = orig_fee
+    if coupon_code and coupon_code.strip():
+        _, res = evaluate_coupon_for_student(
+            db, student_id=sid, course=course, coupon_code=coupon_code
+        )
+        coupon_eval = res
+        if res.valid:
+            disc_amt = res.discount_amount_inr
+            final_amt = res.final_payable_inr
+
+    dynamic_uri = None
+    dynamic_svg = None
+    if cfg_dto.online_upi_ready and final_amt > 0:
+        dynamic_uri = build_upi_deep_link(
+            upi_id=cfg.upi_id,
+            account_holder_name=cfg.account_holder_name or cfg.institution_name or "DinoSpeak Academy",
+            amount_inr=final_amt,
+            transaction_note=f"DinoSpeak {course.code} STD{sid:04d}",
+        )
+        dynamic_svg = generate_upi_qr_svg_data_uri(dynamic_uri)
+
+    status_dto = get_student_course_payment_status(db, student_id=sid, course=course)
+    return StudentPaymentQuoteOut(
+        course_id=course.id,
+        course_code=course.code,
+        course_name=course.name,
+        tamil_course_name=course.tamil_name or course.name,
+        duration_label=course.duration_label or "8 Weeks",
+        original_fee_inr=orig_fee,
+        currency=course.currency or "INR",
+        coupon=coupon_eval,
+        discount_amount_inr=disc_amt,
+        final_payable_inr=final_amt,
+        is_zero_fee=(final_amt == 0),
+        config=cfg_dto,
+        dynamic_upi_uri=dynamic_uri,
+        dynamic_qr_svg_data_uri=dynamic_svg,
+        existing_status=status_dto,
+    )
+
+
+@router.post("/student/payments/validate-coupon", response_model=StudentCouponValidateOut)
+def student_validate_coupon(
+    payload: StudentCouponValidateRequest,
+    db: Session = Depends(get_db),
+    student: dict[str, Any] = Depends(require_student),
+) -> StudentCouponValidateOut:
+    ensure_default_courses_seeded(db)
+    sid = int(student["student_id"])
+    course = db.get(Course, payload.course_id)
+    if course is None or not course.is_active:
+        raise HTTPException(status_code=404, detail="Course not found or inactive.")
+    _, res = evaluate_coupon_for_student(
+        db, student_id=sid, course=course, coupon_code=payload.coupon_code
+    )
+    db.commit()
+    return res
+
+
+@router.post("/student/payments/upload-proof", response_model=PaymentProofUploadOut)
+async def student_upload_payment_proof(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    student: dict[str, Any] = Depends(require_student),
+) -> PaymentProofUploadOut:
+    sid = int(student["student_id"])
+    raw = await file.read()
+    mime, _, _ = inspect_uploaded_image(raw, file.content_type or "", file.filename or "proof.png")
+    import hashlib
+
+    sha = hashlib.sha256(raw).hexdigest()
+    key = f"proof_{sid}_{uuid4().hex[:12]}"
+    blob = PaymentMediaBlob(
+        blob_key=key,
+        kind="payment_proof",
+        content_type=mime,
+        filename=(file.filename or "payment-proof.png")[:250],
+        size_bytes=len(raw),
+        sha256=sha,
+        data=raw,
+        uploaded_by_role="student",
+        uploaded_by_id=sid,
+    )
+    db.add(blob)
+    db.commit()
+    db.refresh(blob)
+    return PaymentProofUploadOut(
+        blob_id=blob.id,
+        blob_key=blob.blob_key,
+        filename=blob.filename,
+        content_type=blob.content_type,
+        size_bytes=blob.size_bytes,
+        preview_url="",
+    )
+
+
+@router.post("/student/payments/submit-online", response_model=PaymentSubmissionOut)
+def student_submit_online_payment(
+    payload: StudentSubmitOnlinePaymentRequest,
+    db: Session = Depends(get_db),
+    student: dict[str, Any] = Depends(require_student),
+) -> PaymentSubmissionOut:
+    sid = int(student["student_id"])
+    sub = submit_payment_tx(
+        db,
+        student_id=sid,
+        course_id=payload.course_id,
+        payment_channel="online_upi",
+        payment_method=payload.payment_method,
+        upi_transaction_id=payload.upi_transaction_id,
+        payment_date=payload.payment_date,
+        reported_paid_inr=payload.reported_paid_inr,
+        proof_blob_id=payload.proof_blob_id,
+        coupon_code=payload.coupon_code,
+        student_remarks=payload.student_remarks,
+        idempotency_key=payload.idempotency_key,
+        recorded_by_admin=False,
+        actor_id=str(sid),
+    )
+    db.commit()
+    db.refresh(sub)
+    return serialize_submission(db, sub)
+
+
+@router.post("/student/payments/submit-offline", response_model=PaymentSubmissionOut)
+def student_submit_offline_payment(
+    payload: StudentSubmitOfflinePaymentRequest,
+    db: Session = Depends(get_db),
+    student: dict[str, Any] = Depends(require_student),
+) -> PaymentSubmissionOut:
+    sid = int(student["student_id"])
+    sub = submit_payment_tx(
+        db,
+        student_id=sid,
+        course_id=payload.course_id,
+        payment_channel="offline_institution",
+        payment_method=payload.payment_method,
+        upi_transaction_id=payload.upi_transaction_id,
+        payment_date=payload.payment_date,
+        paid_to_staff=payload.paid_to_staff,
+        offline_receipt_number=payload.offline_receipt_number,
+        reported_paid_inr=payload.reported_paid_inr,
+        proof_blob_id=payload.proof_blob_id,
+        coupon_code=payload.coupon_code,
+        student_remarks=payload.student_remarks,
+        idempotency_key=payload.idempotency_key,
+        recorded_by_admin=False,
+        actor_id=str(sid),
+    )
+    db.commit()
+    db.refresh(sub)
+    return serialize_submission(db, sub)
+
+
+@router.post("/student/payments/submit-zero-fee", response_model=PaymentSubmissionOut)
+def student_submit_zero_fee_coupon(
+    payload: StudentSubmitZeroFeeRequest,
+    db: Session = Depends(get_db),
+    student: dict[str, Any] = Depends(require_student),
+) -> PaymentSubmissionOut:
+    sid = int(student["student_id"])
+    sub = submit_payment_tx(
+        db,
+        student_id=sid,
+        course_id=payload.course_id,
+        payment_channel="zero_fee_coupon",
+        payment_method="coupon_100",
+        reported_paid_inr=0,
+        coupon_code=payload.coupon_code,
+        student_remarks=payload.student_remarks,
+        idempotency_key=payload.idempotency_key,
+        recorded_by_admin=False,
+        actor_id=str(sid),
+    )
+    db.commit()
+    db.refresh(sub)
+    return serialize_submission(db, sub)
+
+
+@router.get("/student/payments/status/{course_id}", response_model=StudentCoursePaymentStatusOut)
+def student_get_course_payment_status(
+    course_id: int,
+    db: Session = Depends(get_db),
+    student: dict[str, Any] = Depends(require_student),
+) -> StudentCoursePaymentStatusOut:
+    ensure_default_courses_seeded(db)
+    course = db.get(Course, course_id)
+    if course is None:
+        raise HTTPException(status_code=404, detail="Course not found.")
+    return get_student_course_payment_status(db, student_id=int(student["student_id"]), course=course)
+
+
+@router.get("/student/payments/submissions", response_model=list[PaymentSubmissionOut])
+def student_list_own_submissions(
+    db: Session = Depends(get_db),
+    student: dict[str, Any] = Depends(require_student),
+) -> list[PaymentSubmissionOut]:
+    sid = int(student["student_id"])
+    rows = list(
+        db.execute(
+            select(CoursePaymentSubmission)
+            .where(CoursePaymentSubmission.student_id == sid)
+            .order_by(CoursePaymentSubmission.id.desc())
+        ).scalars().all()
+    )
+    return [serialize_submission(db, r) for r in rows]
+
+
+# ── ADMIN PAYMENT MANAGEMENT PORTAL ENDPOINTS ────────────────────────────────
+
+
+@router.get("/admin/payments/dashboard", response_model=AdminPaymentDashboardOut)
+def admin_payment_dashboard(
+    db: Session = Depends(get_db),
+    _: dict[str, Any] = Depends(require_admin),
+) -> AdminPaymentDashboardOut:
+    ensure_default_courses_seeded(db)
+    ensure_payment_settings(db)
+    return build_admin_payment_dashboard(db)
+
+
+@router.get("/admin/payments/settings", response_model=AdminPaymentSettingsOut)
+def admin_get_payment_settings(
+    db: Session = Depends(get_db),
+    _: dict[str, Any] = Depends(require_admin),
+) -> AdminPaymentSettingsOut:
+    ensure_default_courses_seeded(db)
+    cfg = ensure_payment_settings(db)
+    base = serialize_student_payment_config(cfg)
+    courses = list(
+        db.execute(select(Course).order_by(Course.sort_order.asc(), Course.id.asc())).scalars().all()
+    )
+    return AdminPaymentSettingsOut(
+        **base.model_dump(),
+        qr_image_blob_id=cfg.qr_image_blob_id,
+        qr_image_filename=cfg.qr_image_filename or "",
+        updated_by_admin=cfg.updated_by_admin or "",
+        updated_at=cfg.updated_at,
+        course_fees=[
+            CourseFeeSettingOut(
+                course_id=c.id,
+                code=c.code,
+                name=c.name,
+                tamil_name=c.tamil_name or c.name,
+                fee_amount=int(c.fee_amount or 0),
+                currency=c.currency or "INR",
+                is_active=bool(c.is_active),
+            )
+            for c in courses
+        ],
+    )
+
+
+@router.put("/admin/payments/settings", response_model=AdminPaymentSettingsOut)
+def admin_update_payment_settings(
+    payload: AdminPaymentSettingsUpdateRequest,
+    db: Session = Depends(get_db),
+    admin: dict[str, Any] = Depends(require_admin),
+) -> AdminPaymentSettingsOut:
+    ensure_default_courses_seeded(db)
+    cfg = ensure_payment_settings(db)
+    admin_user = str(admin.get("sub") or "admin")
+
+    upi = payload.upi_id.strip()
+    if upi and not validate_upi_id(upi):
         raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Razorpay webhook is disabled or missing RAZORPAY_WEBHOOK_SECRET.",
+            status_code=400,
+            detail="Please enter a valid UPI ID (e.g., academy@okicici or merchant@upi).",
         )
 
-    raw_body = await request.body()
-    if not x_razorpay_signature or not verify_webhook_hmac_signature(
-        raw_body=raw_body,
-        signature_header=x_razorpay_signature,
-        webhook_secret=settings.RAZORPAY_WEBHOOK_SECRET,
-    ):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid Razorpay webhook signature.")
+    cfg.institution_name = payload.institution_name.strip()
+    cfg.account_holder_name = payload.account_holder_name.strip()
+    cfg.upi_id = upi
+    cfg.online_upi_enabled = bool(payload.online_upi_enabled)
+    cfg.offline_payment_enabled = bool(payload.offline_payment_enabled)
+    cfg.payment_instructions = payload.payment_instructions.strip()
+    cfg.receipt_footer_note = payload.receipt_footer_note.strip()
+    cfg.updated_by_admin = admin_user
 
-    try:
-        event_payload = json.loads(raw_body.decode("utf-8"))
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail="Malformed webhook JSON payload.") from exc
+    if cfg.qr_detected_upi_id and upi and cfg.qr_detected_upi_id.lower() != upi.lower():
+        cfg.qr_mismatch_warning = (
+            f"Uploaded QR embeds UPI '{cfg.qr_detected_upi_id}', which differs from saved UPI '{upi}'."
+        )
+    else:
+        cfg.qr_mismatch_warning = ""
 
-    event_name = str(event_payload.get("event") or "").strip().lower()
-    event_id = (x_razorpay_event_id or "").strip() or None
-    if event_id:
-        dup_ev = db.execute(
-            select(CoursePaymentTransaction).where(CoursePaymentTransaction.webhook_event_id == event_id)
-        ).scalar_one_or_none()
-        if dup_ev is not None:
-            return {"ok": True, "idempotent": True, "event": event_name}
+    fee_changes: list[str] = []
+    if payload.course_fees:
+        for item in payload.course_fees:
+            c = db.get(Course, item.course_id)
+            if c is not None:
+                old_fee = int(c.fee_amount or 0)
+                if old_fee != int(item.fee_amount):
+                    c.fee_amount = int(item.fee_amount)
+                    fee_changes.append(f"{c.name}: ₹{old_fee} -> ₹{item.fee_amount}")
 
-    pay_entity = ((event_payload.get("payload") or {}).get("payment") or {}).get("entity") or {}
-    ref_entity = ((event_payload.get("payload") or {}).get("refund") or {}).get("entity") or {}
-
-    order_id = str(pay_entity.get("order_id") or "").strip()
-    payment_id = str(pay_entity.get("id") or ref_entity.get("payment_id") or "").strip()
-
-    tx = None
-    if order_id:
-        tx = db.execute(
-            select(CoursePaymentTransaction).where(CoursePaymentTransaction.razorpay_order_id == order_id)
-        ).scalar_one_or_none()
-    if tx is None and payment_id:
-        tx = db.execute(
-            select(CoursePaymentTransaction).where(CoursePaymentTransaction.razorpay_payment_id == payment_id)
-        ).scalar_one_or_none()
-    if tx is None:
-        return {"ok": True, "ignored": True, "reason": "No matching DinoSpeak transaction"}
-
-    reg = db.get(CourseRegistration, tx.registration_id) if tx.registration_id else None
-    now = utc_now()
-
-    if event_name == "payment.captured":
-        amt = int(pay_entity.get("amount") or -1)
-        cur = str(pay_entity.get("currency") or "").strip().upper()
-        if amt != tx.amount_paise or cur != tx.currency.upper():
-            raise HTTPException(status_code=400, detail="Webhook payment amount/currency mismatch.")
-        tx.razorpay_payment_id = payment_id or tx.razorpay_payment_id
-        tx.payment_method = str(pay_entity.get("method") or tx.payment_method or "") or None
-        tx.payment_status = "captured"
-        tx.verification_status = "verified"
-        tx.paid_at = tx.paid_at or now
-        tx.verified_at = tx.verified_at or now
-        if event_id:
-            tx.webhook_event_id = event_id
-        if reg is not None:
-            reg.payment_required = True
-            reg.payment_verified = True
-            reg.enrollment_mode = "paid_online"
-            reg.payment_status = "paid"
-            reg.payment_reference = tx.razorpay_payment_id
-            reg.latest_order_id = tx.razorpay_order_id
-            reg.latest_payment_id = tx.razorpay_payment_id
-            reg.paid_at = reg.paid_at or now
-            if reg.status in ("pending_payment", "inactive", ""):
-                reg.status = "waiting_batch"
-
-    elif event_name == "payment.failed":
-        if tx.verification_status != "verified":
-            tx.razorpay_payment_id = payment_id or tx.razorpay_payment_id
-            tx.payment_status = "failed"
-            tx.gateway_error = str(pay_entity.get("error_description") or "Payment failed on Razorpay")[:400]
-            if event_id:
-                tx.webhook_event_id = event_id
-            if reg is not None and not reg.payment_verified and reg.status == "pending_payment":
-                reg.payment_status = "failed"
-
-    elif event_name in ("refund.created", "refund.processed"):
-        tx.refund_id = str(ref_entity.get("id") or tx.refund_id or "") or None
-        tx.refund_status = "processed" if event_name == "refund.processed" else "initiated"
-        if event_name == "refund.processed":
-            tx.payment_status = "refunded"
-            tx.refunded_at = now
-        if event_id:
-            tx.webhook_event_id = event_id
-        if reg is not None:
-            reg.refund_status = tx.refund_status
-            if event_name == "refund.processed":
-                reg.payment_status = "refunded"
-                reg.payment_verified = False
-
+    log_payment_audit(
+        db,
+        submission_id=None,
+        actor_role="admin",
+        actor_id=admin_user,
+        action="settings_updated",
+        detail="Updated payment settings" + (f" and fees ({', '.join(fee_changes)})" if fee_changes else ""),
+        metadata={"upi_id": upi, "online_upi_enabled": cfg.online_upi_enabled, "fee_changes": fee_changes},
+    )
     db.commit()
-    return {"ok": True, "event": event_name, "transaction_id": tx.id}
+    return admin_get_payment_settings(db=db, _=admin)
 
 
-# ── ADMIN PAYMENT MANAGEMENT & CONFIGURATION STATUS ─────────────────────────
-
-
-@router.get("/admin/payments/config-status", response_model=AdminPaymentConfigStatusOut)
-def admin_payment_config_status(
+@router.post("/admin/payments/settings/qr-image", response_model=AdminPaymentSettingsOut)
+async def admin_upload_qr_image(
+    file: UploadFile = File(...),
     db: Session = Depends(get_db),
-    _: dict[str, Any] = Depends(require_admin),
-    settings: Settings = Depends(get_settings),
-) -> AdminPaymentConfigStatusOut:
-    ready, note = validate_razorpay_ready(settings)
-    manual_unpaid_cnt = int(
-        db.execute(
-            select(func.count(CourseRegistration.id)).where(
-                CourseRegistration.enrollment_mode == "manual_unpaid",
-                CourseRegistration.status != "inactive",
-            )
-        ).scalar_one()
+    admin: dict[str, Any] = Depends(require_admin),
+) -> AdminPaymentSettingsOut:
+    cfg = ensure_payment_settings(db)
+    admin_user = str(admin.get("sub") or "admin")
+    raw = await file.read()
+    mime, w, h = inspect_uploaded_image(raw, file.content_type or "", file.filename or "qr.png")
+    import hashlib
+
+    sha = hashlib.sha256(raw).hexdigest()
+    old_blob_id = cfg.qr_image_blob_id
+
+    blob = PaymentMediaBlob(
+        blob_key=f"qr_{uuid4().hex[:12]}",
+        kind="qr_scanner",
+        content_type=mime,
+        filename=(file.filename or "upi-qr.png")[:250],
+        size_bytes=len(raw),
+        sha256=sha,
+        data=raw,
+        uploaded_by_role="admin",
+        uploaded_by_id=int(admin.get("admin_id") or 0) or None,
     )
-    paid_verified_cnt = int(
-        db.execute(
-            select(func.count(CourseRegistration.id)).where(
-                CourseRegistration.payment_verified.is_(True),
-                CourseRegistration.payment_status == "paid",
-            )
-        ).scalar_one()
+    db.add(blob)
+    db.flush()
+    cfg.qr_image_blob_id = blob.id
+    cfg.qr_image_filename = blob.filename
+    cfg.updated_by_admin = admin_user
+    cfg.qr_detected_upi_id = ""
+    cfg.qr_detected_fixed_amount = None
+    cfg.qr_mismatch_warning = ""
+
+    if old_blob_id:
+        old_blob = db.get(PaymentMediaBlob, old_blob_id)
+        if old_blob is not None:
+            db.delete(old_blob)
+
+    log_payment_audit(
+        db,
+        submission_id=None,
+        actor_role="admin",
+        actor_id=admin_user,
+        action="qr_image_uploaded",
+        detail=f"Uploaded institution QR image {blob.filename} ({w}x{h}px).",
     )
-    pending_cnt = int(
-        db.execute(
-            select(func.count(CourseRegistration.id)).where(
-                CourseRegistration.payment_status.in_(["pending", "created"])
-            )
-        ).scalar_one()
-    )
-    return AdminPaymentConfigStatusOut(
-        payment_enabled=bool(settings.PAYMENT_ENABLED),
-        gateway_ready=ready,
-        key_id_configured=bool((settings.RAZORPAY_KEY_ID or "").strip()),
-        key_secret_configured=bool((settings.RAZORPAY_KEY_SECRET or "").strip()),
-        webhook_secret_configured=bool((settings.RAZORPAY_WEBHOOK_SECRET or "").strip()),
-        currency=(settings.RAZORPAY_CURRENCY or "INR").upper(),
-        manual_unpaid_enrollments_count=manual_unpaid_cnt,
-        paid_verified_enrollments_count=paid_verified_cnt,
-        pending_payments_count=pending_cnt,
-        status_note=note,
-    )
+    db.commit()
+    return admin_get_payment_settings(db=db, _=admin)
 
 
-@router.get("/admin/payments/transactions", response_model=list[AdminPaymentLedgerRowOut])
-def admin_list_payment_ledger(
-    course_id: int | None = Query(default=None, ge=1),
-    payment_status: str | None = Query(default=None),
-    batch_status: str | None = Query(default=None),  # all | waiting_batch | enrolled
+@router.delete("/admin/payments/settings/qr-image", response_model=AdminPaymentSettingsOut)
+def admin_remove_qr_image(
+    db: Session = Depends(get_db),
+    admin: dict[str, Any] = Depends(require_admin),
+) -> AdminPaymentSettingsOut:
+    cfg = ensure_payment_settings(db)
+    admin_user = str(admin.get("sub") or "admin")
+    old_blob_id = cfg.qr_image_blob_id
+    cfg.qr_image_blob_id = None
+    cfg.qr_image_filename = ""
+    cfg.qr_detected_upi_id = ""
+    cfg.qr_detected_fixed_amount = None
+    cfg.qr_mismatch_warning = ""
+    cfg.updated_by_admin = admin_user
+    if old_blob_id:
+        old_blob = db.get(PaymentMediaBlob, old_blob_id)
+        if old_blob is not None:
+            db.delete(old_blob)
+    log_payment_audit(
+        db,
+        submission_id=None,
+        actor_role="admin",
+        actor_id=admin_user,
+        action="qr_image_removed",
+        detail="Removed uploaded UPI QR scanner image.",
+    )
+    db.commit()
+    return admin_get_payment_settings(db=db, _=admin)
+
+
+@router.get("/admin/payments/submissions", response_model=AdminPaymentSubmissionsPageOut)
+def admin_list_payment_submissions(
     q: str | None = Query(default=None),
+    course_id: int | None = Query(default=None, ge=1),
+    payment_channel: str | None = Query(default=None),
+    payment_method: str | None = Query(default=None),
+    verification_status: str | None = Query(default=None),
+    date_from: str | None = Query(default=None),
+    date_to: str | None = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
     db: Session = Depends(get_db),
     _: dict[str, Any] = Depends(require_admin),
-) -> list[AdminPaymentLedgerRowOut]:
-    """Unified Admin Payment & Enrollment Ledger separating payment status from batch allocation."""
+) -> AdminPaymentSubmissionsPageOut:
     stmt = (
-        select(CourseRegistration, Student, Course)
-        .join(Student, Student.id == CourseRegistration.student_id)
-        .join(Course, Course.id == CourseRegistration.course_id)
+        select(CoursePaymentSubmission)
+        .join(Student, Student.id == CoursePaymentSubmission.student_id)
+        .join(Course, Course.id == CoursePaymentSubmission.course_id)
     )
     if course_id is not None:
-        stmt = stmt.where(CourseRegistration.course_id == course_id)
-    if payment_status and payment_status != "all":
-        stmt = stmt.where(CourseRegistration.payment_status == payment_status)
-    if batch_status == "waiting_batch":
-        stmt = stmt.where(CourseRegistration.batch_id.is_(None))
-    elif batch_status == "enrolled":
-        stmt = stmt.where(CourseRegistration.batch_id.is_not(None))
+        stmt = stmt.where(CoursePaymentSubmission.course_id == course_id)
+    if payment_channel and payment_channel != "all":
+        stmt = stmt.where(CoursePaymentSubmission.payment_channel == payment_channel)
+    if payment_method and payment_method != "all":
+        stmt = stmt.where(CoursePaymentSubmission.payment_method == payment_method)
+    if verification_status and verification_status != "all":
+        stmt = stmt.where(CoursePaymentSubmission.verification_status == verification_status)
     if q and q.strip():
         pat = f"%{q.strip()}%"
         stmt = stmt.where(
             or_(
                 Student.full_name.ilike(pat),
-                Student.email.ilike(pat),
                 Student.phone_number.ilike(pat),
                 Course.name.ilike(pat),
-                CourseRegistration.payment_reference.ilike(pat),
-                CourseRegistration.latest_order_id.ilike(pat),
-                CourseRegistration.latest_payment_id.ilike(pat),
+                CoursePaymentSubmission.payment_reference.ilike(pat),
+                CoursePaymentSubmission.upi_transaction_id.ilike(pat),
+                CoursePaymentSubmission.receipt_number.ilike(pat),
+                CoursePaymentSubmission.coupon_code.ilike(pat),
+                CoursePaymentSubmission.offline_receipt_number.ilike(pat),
+            )
+        )
+    if date_from:
+        try:
+            d1 = datetime.strptime(date_from.strip(), "%Y-%m-%d").replace(tzinfo=timezone.utc)
+            stmt = stmt.where(CoursePaymentSubmission.created_at >= d1)
+        except ValueError:
+            pass
+    if date_to:
+        try:
+            d2 = datetime.strptime(date_to.strip(), "%Y-%m-%d").replace(hour=23, minute=59, second=59, tzinfo=timezone.utc)
+            stmt = stmt.where(CoursePaymentSubmission.created_at <= d2)
+        except ValueError:
+            pass
+
+    all_rows = list(db.execute(stmt.order_by(CoursePaymentSubmission.id.desc())).scalars().all())
+    total = len(all_rows)
+    total_pages = max(1, (total + page_size - 1) // page_size)
+    offset = (page - 1) * page_size
+    page_rows = all_rows[offset : offset + page_size]
+
+    return AdminPaymentSubmissionsPageOut(
+        items=[serialize_submission(db, r) for r in page_rows],
+        total=total,
+        page=page,
+        page_size=page_size,
+        total_pages=total_pages,
+    )
+
+
+@router.post("/admin/payments/submissions/{submission_id}/verify", response_model=PaymentSubmissionOut)
+def admin_verify_payment_submission(
+    submission_id: int,
+    payload: AdminVerifyPaymentRequest,
+    db: Session = Depends(get_db),
+    admin: dict[str, Any] = Depends(require_admin),
+) -> PaymentSubmissionOut:
+    admin_user = str(admin.get("sub") or "admin")
+    sub = verify_and_approve_submission_tx(
+        db,
+        submission_id=submission_id,
+        admin_username=admin_user,
+        verified_received_inr=payload.verified_received_inr,
+        checklist=payload.checklist,
+        admin_remarks=payload.admin_remarks,
+    )
+    db.commit()
+    db.refresh(sub)
+    return serialize_submission(db, sub)
+
+
+@router.post("/admin/payments/submissions/{submission_id}/reject", response_model=PaymentSubmissionOut)
+def admin_reject_payment_submission(
+    submission_id: int,
+    payload: AdminRejectPaymentRequest,
+    db: Session = Depends(get_db),
+    admin: dict[str, Any] = Depends(require_admin),
+) -> PaymentSubmissionOut:
+    admin_user = str(admin.get("sub") or "admin")
+    sub = reject_submission_tx(
+        db,
+        submission_id=submission_id,
+        admin_username=admin_user,
+        rejection_reason=payload.rejection_reason,
+        admin_remarks=payload.admin_remarks,
+    )
+    db.commit()
+    db.refresh(sub)
+    return serialize_submission(db, sub)
+
+
+@router.post("/admin/payments/offline-record", response_model=PaymentSubmissionOut)
+def admin_record_offline_payment(
+    payload: AdminRecordOfflineRequest,
+    db: Session = Depends(get_db),
+    admin: dict[str, Any] = Depends(require_admin),
+) -> PaymentSubmissionOut:
+    admin_user = str(admin.get("sub") or "admin")
+    sub = submit_payment_tx(
+        db,
+        student_id=payload.student_id,
+        course_id=payload.course_id,
+        payment_channel="offline_institution",
+        payment_method=payload.payment_method,
+        upi_transaction_id=payload.upi_transaction_id,
+        payment_date=payload.payment_date,
+        paid_to_staff=payload.paid_to_staff,
+        offline_receipt_number=payload.offline_receipt_number,
+        reported_paid_inr=payload.reported_paid_inr,
+        proof_blob_id=payload.proof_blob_id,
+        coupon_code=payload.coupon_code,
+        admin_remarks=payload.admin_remarks,
+        recorded_by_admin=True,
+        actor_id=admin_user,
+    )
+    if payload.verify_immediately:
+        verify_and_approve_submission_tx(
+            db,
+            submission_id=sub.id,
+            admin_username=admin_user,
+            verified_received_inr=payload.reported_paid_inr,
+            checklist=payload.checklist or {
+                "amount_verified": True,
+                "reference_verified": True,
+                "method_verified": True,
+            },
+            admin_remarks=payload.admin_remarks,
+        )
+    db.commit()
+    db.refresh(sub)
+    return serialize_submission(db, sub)
+
+
+@router.post("/admin/payments/upload-proof", response_model=PaymentProofUploadOut)
+async def admin_upload_payment_proof(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    admin: dict[str, Any] = Depends(require_admin),
+) -> PaymentProofUploadOut:
+    raw = await file.read()
+    mime, _, _ = inspect_uploaded_image(raw, file.content_type or "", file.filename or "offline-proof.png")
+    import hashlib
+
+    sha = hashlib.sha256(raw).hexdigest()
+    blob = PaymentMediaBlob(
+        blob_key=f"adm_proof_{uuid4().hex[:12]}",
+        kind="payment_proof",
+        content_type=mime,
+        filename=(file.filename or "offline-proof.png")[:250],
+        size_bytes=len(raw),
+        sha256=sha,
+        data=raw,
+        uploaded_by_role="admin",
+        uploaded_by_id=int(admin.get("admin_id") or 0) or None,
+    )
+    db.add(blob)
+    db.commit()
+    db.refresh(blob)
+    return PaymentProofUploadOut(
+        blob_id=blob.id,
+        blob_key=blob.blob_key,
+        filename=blob.filename,
+        content_type=blob.content_type,
+        size_bytes=blob.size_bytes,
+        preview_url="",
+    )
+
+
+@router.get("/admin/payments/students-search", response_model=list[AdminStudentBriefOptionOut])
+def admin_search_students_for_payment(
+    q: str = Query(default=""),
+    limit: int = Query(default=25, ge=1, le=80),
+    db: Session = Depends(get_db),
+    _: dict[str, Any] = Depends(require_admin),
+) -> list[AdminStudentBriefOptionOut]:
+    stmt = select(Student)
+    if q.strip():
+        pat = f"%{q.strip()}%"
+        stmt = stmt.where(
+            or_(
+                Student.full_name.ilike(pat),
+                Student.phone_number.ilike(pat),
+                Student.email.ilike(pat),
+            )
+        )
+    rows = list(db.execute(stmt.order_by(Student.id.desc()).limit(limit)).scalars().all())
+    return [
+        AdminStudentBriefOptionOut(
+            id=s.id,
+            student_code=_student_id_code(s.id),
+            full_name=s.full_name,
+            class_level=int(s.class_level or 1),
+            phone_number=s.phone_number,
+            email=s.email,
+        )
+        for s in rows
+    ]
+
+
+# ── ADMIN COUPONS CRUD ───────────────────────────────────────────────────────
+
+
+@router.get("/admin/payments/coupons", response_model=list[CouponOut])
+def admin_list_coupons(
+    db: Session = Depends(get_db),
+    _: dict[str, Any] = Depends(require_admin),
+) -> list[CouponOut]:
+    rows = list(db.execute(select(DiscountCoupon).order_by(DiscountCoupon.id.desc())).scalars().all())
+    return [serialize_coupon(c) for c in rows]
+
+
+@router.post("/admin/payments/coupons", response_model=CouponOut, status_code=status.HTTP_201_CREATED)
+def admin_create_coupon(
+    payload: CouponCreateRequest,
+    db: Session = Depends(get_db),
+    admin: dict[str, Any] = Depends(require_admin),
+) -> CouponOut:
+    admin_user = str(admin.get("sub") or "admin")
+    dup = db.execute(select(DiscountCoupon).where(DiscountCoupon.code == payload.code)).scalar_one_or_none()
+    if dup is not None:
+        raise HTTPException(status_code=409, detail=f"Coupon code '{payload.code}' already exists.")
+    if payload.discount_type == "percentage" and payload.discount_value > 100:
+        raise HTTPException(status_code=400, detail="Percentage discount cannot exceed 100%.")
+    if payload.starts_at and payload.expires_at and payload.expires_at <= payload.starts_at:
+        raise HTTPException(status_code=400, detail="Expiry date must be after start date.")
+
+    c = DiscountCoupon(
+        code=payload.code,
+        description=payload.description.strip(),
+        discount_type=payload.discount_type,
+        discount_value=int(payload.discount_value),
+        applicable_course_ids_json=payload.applicable_course_ids,
+        starts_at=payload.starts_at,
+        expires_at=payload.expires_at,
+        max_total_uses=payload.max_total_uses,
+        max_uses_per_student=int(payload.max_uses_per_student),
+        min_course_fee=int(payload.min_course_fee),
+        allowed_student_ids_json=payload.allowed_student_ids,
+        is_active=bool(payload.is_active),
+        created_by_admin=admin_user,
+    )
+    db.add(c)
+    db.flush()
+    log_payment_audit(
+        db,
+        submission_id=None,
+        actor_role="admin",
+        actor_id=admin_user,
+        action="coupon_created",
+        detail=f"Created coupon '{c.code}' ({c.discount_type}: {c.discount_value}).",
+    )
+    db.commit()
+    db.refresh(c)
+    return serialize_coupon(c)
+
+
+@router.patch("/admin/payments/coupons/{coupon_id}", response_model=CouponOut)
+def admin_update_coupon(
+    coupon_id: int,
+    payload: CouponUpdateRequest,
+    db: Session = Depends(get_db),
+    admin: dict[str, Any] = Depends(require_admin),
+) -> CouponOut:
+    admin_user = str(admin.get("sub") or "admin")
+    c = db.get(DiscountCoupon, coupon_id)
+    if c is None:
+        raise HTTPException(status_code=404, detail="Coupon not found.")
+    if payload.description is not None:
+        c.description = payload.description.strip()
+    if payload.discount_type is not None:
+        c.discount_type = payload.discount_type
+    if payload.discount_value is not None:
+        c.discount_value = int(payload.discount_value)
+    if c.discount_type == "percentage" and c.discount_value > 100:
+        raise HTTPException(status_code=400, detail="Percentage discount cannot exceed 100%.")
+    if payload.applicable_course_ids is not None:
+        c.applicable_course_ids_json = payload.applicable_course_ids
+    if "starts_at" in payload.model_fields_set:
+        c.starts_at = payload.starts_at
+    if "expires_at" in payload.model_fields_set:
+        c.expires_at = payload.expires_at
+    if "max_total_uses" in payload.model_fields_set:
+        c.max_total_uses = payload.max_total_uses
+    if payload.max_uses_per_student is not None:
+        c.max_uses_per_student = int(payload.max_uses_per_student)
+    if payload.min_course_fee is not None:
+        c.min_course_fee = int(payload.min_course_fee)
+    if payload.allowed_student_ids is not None:
+        c.allowed_student_ids_json = payload.allowed_student_ids
+    if payload.is_active is not None:
+        c.is_active = bool(payload.is_active)
+
+    log_payment_audit(
+        db,
+        submission_id=None,
+        actor_role="admin",
+        actor_id=admin_user,
+        action="coupon_updated",
+        detail=f"Updated coupon '{c.code}' (active={c.is_active}).",
+    )
+    db.commit()
+    db.refresh(c)
+    return serialize_coupon(c)
+
+
+# ── ADMIN AUDIT LOGS & REPORTS (.XLSX / .PDF / SUMMARY) ──────────────────────
+
+
+@router.get("/admin/payments/audit-logs", response_model=list[PaymentAuditLogOut])
+def admin_list_payment_audit_logs(
+    submission_id: int | None = Query(default=None, ge=1),
+    limit: int = Query(default=60, ge=1, le=200),
+    db: Session = Depends(get_db),
+    _: dict[str, Any] = Depends(require_admin),
+) -> list[PaymentAuditLogOut]:
+    stmt = select(PaymentAuditLog)
+    if submission_id is not None:
+        stmt = stmt.where(PaymentAuditLog.submission_id == submission_id)
+    rows = list(db.execute(stmt.order_by(PaymentAuditLog.id.desc()).limit(limit)).scalars().all())
+    return [
+        PaymentAuditLogOut(
+            id=r.id,
+            submission_id=r.submission_id,
+            actor_role=r.actor_role,
+            actor_id=r.actor_id,
+            action=r.action,
+            detail=r.detail,
+            metadata=dict(r.metadata_json or {}),
+            created_at=r.created_at,
+        )
+        for r in rows
+    ]
+
+
+@router.get("/admin/payments/reports/summary", response_model=AdminReportSummaryOut)
+def admin_payment_report_summary(
+    date_from: str | None = Query(default=None),
+    date_to: str | None = Query(default=None),
+    preset: str = Query(default="all"),
+    course_id: int | None = Query(default=None, ge=1),
+    student_id: int | None = Query(default=None, ge=1),
+    payment_channel: str | None = Query(default=None),
+    payment_method: str | None = Query(default=None),
+    verification_status: str | None = Query(default=None),
+    coupon_only: bool = Query(default=False),
+    db: Session = Depends(get_db),
+    _: dict[str, Any] = Depends(require_admin),
+) -> AdminReportSummaryOut:
+    return build_report_summary(
+        db,
+        date_from=date_from,
+        date_to=date_to,
+        preset=preset,
+        course_id=course_id,
+        student_id=student_id,
+        payment_channel=payment_channel,
+        payment_method=payment_method,
+        verification_status=verification_status,
+        coupon_only=coupon_only,
+    )
+
+
+@router.get("/admin/payments/reports/export.xlsx")
+def admin_export_payment_excel(
+    date_from: str | None = Query(default=None),
+    date_to: str | None = Query(default=None),
+    preset: str = Query(default="all"),
+    course_id: int | None = Query(default=None, ge=1),
+    student_id: int | None = Query(default=None, ge=1),
+    payment_channel: str | None = Query(default=None),
+    payment_method: str | None = Query(default=None),
+    verification_status: str | None = Query(default=None),
+    coupon_only: bool = Query(default=False),
+    db: Session = Depends(get_db),
+    admin: dict[str, Any] = Depends(require_admin),
+) -> StreamingResponse:
+    summary = build_report_summary(
+        db,
+        date_from=date_from,
+        date_to=date_to,
+        preset=preset,
+        course_id=course_id,
+        student_id=student_id,
+        payment_channel=payment_channel,
+        payment_method=payment_method,
+        verification_status=verification_status,
+        coupon_only=coupon_only,
+    )
+    xls_bytes = build_excel_report(summary)
+    log_payment_audit(
+        db,
+        submission_id=None,
+        actor_role="admin",
+        actor_id=str(admin.get("sub") or "admin"),
+        action="report_exported_xlsx",
+        detail=f"Exported Excel report ({len(summary.rows)} rows, {summary.period_label}).",
+    )
+    db.commit()
+    return StreamingResponse(
+        iter([xls_bytes]),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": 'attachment; filename="DinoSpeak_Payment_Report.xlsx"',
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
+@router.get("/admin/payments/reports/export.pdf")
+def admin_export_payment_pdf(
+    date_from: str | None = Query(default=None),
+    date_to: str | None = Query(default=None),
+    preset: str = Query(default="all"),
+    course_id: int | None = Query(default=None, ge=1),
+    student_id: int | None = Query(default=None, ge=1),
+    payment_channel: str | None = Query(default=None),
+    payment_method: str | None = Query(default=None),
+    verification_status: str | None = Query(default=None),
+    coupon_only: bool = Query(default=False),
+    db: Session = Depends(get_db),
+    admin: dict[str, Any] = Depends(require_admin),
+) -> StreamingResponse:
+    summary = build_report_summary(
+        db,
+        date_from=date_from,
+        date_to=date_to,
+        preset=preset,
+        course_id=course_id,
+        student_id=student_id,
+        payment_channel=payment_channel,
+        payment_method=payment_method,
+        verification_status=verification_status,
+        coupon_only=coupon_only,
+    )
+    pdf_bytes = build_pdf_report(summary)
+    log_payment_audit(
+        db,
+        submission_id=None,
+        actor_role="admin",
+        actor_id=str(admin.get("sub") or "admin"),
+        action="report_exported_pdf",
+        detail=f"Exported PDF report ({len(summary.rows)} rows, {summary.period_label}).",
+    )
+    db.commit()
+    return StreamingResponse(
+        iter([pdf_bytes]),
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": 'attachment; filename="DinoSpeak_Payment_Report.pdf"',
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
+# ── HISTORICAL LEGACY LEDGER & MIGRATION POLICY PRESERVATION ─────────────────
+
+
+@router.get("/admin/payments/transactions", response_model=list[AdminPaymentTransactionOut])
+def admin_list_payment_ledger(
+    course_id: int | None = Query(default=None, ge=1),
+    payment_status: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+    _: dict[str, Any] = Depends(require_admin),
+) -> list[AdminPaymentTransactionOut]:
+    ensure_default_courses_seeded(db)
+    tx_rows = list(
+        db.execute(select(CoursePaymentTransaction).order_by(CoursePaymentTransaction.created_at.desc(), CoursePaymentTransaction.id.desc()))
+        .scalars()
+        .all()
+    )
+    reg_stmt = select(CourseRegistration).where(CourseRegistration.status != "inactive")
+    if course_id is not None:
+        reg_stmt = reg_stmt.where(CourseRegistration.course_id == course_id)
+    regs = list(db.execute(reg_stmt.order_by(CourseRegistration.registered_at.desc())).scalars().all())
+    reg_by_id = {r.id: r for r in regs}
+    reg_by_pair = {(r.student_id, r.course_id): r for r in regs}
+
+    all_sids = {r.student_id for r in regs} | {t.student_id for t in tx_rows}
+    all_cids = {r.course_id for r in regs} | {t.course_id for t in tx_rows}
+    stu_map = (
+        {s.id: s for s in db.execute(select(Student).where(Student.id.in_(all_sids))).scalars().all()}
+        if all_sids
+        else {}
+    )
+    crs_map = (
+        {c.id: c for c in db.execute(select(Course).where(Course.id.in_(all_cids))).scalars().all()}
+        if all_cids
+        else {}
+    )
+    bids = {r.batch_id for r in regs if r.batch_id}
+    batch_map = (
+        {b.id: b for b in db.execute(select(CourseBatch).where(CourseBatch.id.in_(bids))).scalars().all()}
+        if bids
+        else {}
+    )
+
+    out: list[AdminPaymentTransactionOut] = []
+    seen_reg_ids: set[int] = set()
+    for tx in tx_rows:
+        if course_id is not None and tx.course_id != course_id:
+            continue
+        reg = reg_by_id.get(tx.registration_id) if tx.registration_id else reg_by_pair.get((tx.student_id, tx.course_id))
+        if reg:
+            seen_reg_ids.add(reg.id)
+        stu = stu_map.get(tx.student_id)
+        crs = crs_map.get(tx.course_id)
+        batch = batch_map.get(reg.batch_id) if reg and reg.batch_id else None
+        pstat = (reg.payment_status if reg else tx.payment_status) or "pending"
+        if payment_status and payment_status != "all" and pstat != payment_status:
+            continue
+        out.append(
+            AdminPaymentTransactionOut(
+                id=tx.id,
+                registration_id=reg.id if reg else tx.registration_id,
+                student_id=tx.student_id,
+                student_code=_student_id_code(tx.student_id),
+                student_name=stu.full_name if stu else f"Student #{tx.student_id}",
+                course_id=tx.course_id,
+                course_name=crs.name if crs else f"Course #{tx.course_id}",
+                batch_id=batch.id if batch else None,
+                batch_name=batch.batch_name if batch else None,
+                razorpay_order_id=tx.razorpay_order_id,
+                razorpay_payment_id=tx.razorpay_payment_id,
+                amount_inr=int(tx.amount_paise or 0) // 100,
+                currency=tx.currency or "INR",
+                status=tx.payment_status,
+                failure_reason=tx.gateway_error or None,
+                refund_status=tx.refund_status or "none",
+                enrollment_mode=(reg.enrollment_mode if reg else "paid_online") or "paid_online",
+                payment_verified=bool(reg.payment_verified) if reg else (tx.verification_status == "verified"),
+                payment_status=pstat,
+                batch_allocation_status=(reg.status if reg else "waiting_batch"),
+                created_at=tx.created_at,
+                paid_at=tx.paid_at or tx.verified_at,
             )
         )
 
-    rows = db.execute(stmt.order_by(CourseRegistration.registered_at.desc(), CourseRegistration.id.desc())).all()
-    if not rows:
-        return []
-
-    reg_ids = [r.id for r, _, _ in rows]
-    batch_ids = [r.batch_id for r, _, _ in rows if r.batch_id]
-    batches = (
-        {b.id: b for b in db.execute(select(CourseBatch).where(CourseBatch.id.in_(batch_ids))).scalars().all()}
-        if batch_ids
-        else {}
-    )
-    tx_rows = list(
-        db.execute(
-            select(CoursePaymentTransaction)
-            .where(CoursePaymentTransaction.registration_id.in_(reg_ids))
-            .order_by(CoursePaymentTransaction.id.desc())
-        ).scalars().all()
-    )
-    latest_tx_by_reg: dict[int, CoursePaymentTransaction] = {}
-    for tx in tx_rows:
-        if tx.registration_id and tx.registration_id not in latest_tx_by_reg:
-            latest_tx_by_reg[tx.registration_id] = tx
-
-    out: list[AdminPaymentLedgerRowOut] = []
-    for r, s, c in rows:
-        b = batches.get(r.batch_id) if r.batch_id else None
-        tx = latest_tx_by_reg.get(r.id)
-        fee = int(r.fee_amount_snapshot if r.fee_amount_snapshot is not None else (c.fee_amount or 0))
-        if tx is not None:
-            ver_status = tx.verification_status
-        elif r.payment_verified:
-            ver_status = "verified"
-        elif r.enrollment_mode == "manual_unpaid":
-            ver_status = "manual_unpaid"
-        else:
-            ver_status = "unverified"
-
+    for reg in regs:
+        if reg.id in seen_reg_ids:
+            continue
+        pstat = reg.payment_status or "deferred"
+        if payment_status and payment_status != "all" and pstat != payment_status:
+            continue
+        stu = stu_map.get(reg.student_id)
+        crs = crs_map.get(reg.course_id)
+        batch = batch_map.get(reg.batch_id) if reg.batch_id else None
         out.append(
-            AdminPaymentLedgerRowOut(
-                registration_id=r.id,
-                transaction_id=tx.id if tx else None,
-                student_id=s.id,
-                student_code=_student_code(s.id),
-                student_name=s.full_name,
-                class_level=s.class_level,
-                email=s.email,
-                phone_number=s.phone_number,
-                course_id=c.id,
-                course_name=c.name,
-                course_fee=fee,
-                amount_paise=tx.amount_paise if tx else fee * 100,
-                currency=tx.currency if tx else (c.currency or "INR"),
-                enrollment_mode=r.enrollment_mode or "manual_unpaid",
-                enrollment_status=r.status,
-                payment_required=bool(r.payment_required),
-                payment_status=r.payment_status or "deferred",
-                verification_status=ver_status,
-                payment_verified=bool(r.payment_verified),
-                transaction_reference=r.payment_reference or (tx.razorpay_payment_id if tx else None),
-                razorpay_order_id=r.latest_order_id or (tx.razorpay_order_id if tx else None),
-                razorpay_payment_id=r.latest_payment_id or (tx.razorpay_payment_id if tx else None),
-                payment_method=tx.payment_method if tx else None,
-                payment_date=r.paid_at or (tx.paid_at if tx else None),
-                refund_status=tx.refund_status if tx else (r.refund_status or "none"),
-                refund_id=tx.refund_id if tx else None,
-                batch_allocation_status="assigned" if b else "waiting_batch",
-                batch_id=b.id if b else None,
-                batch_code=b.batch_code if b else None,
-                batch_name=b.batch_name if b else None,
-                registered_at=r.registered_at,
+            AdminPaymentTransactionOut(
+                id=-(reg.id),
+                registration_id=reg.id,
+                student_id=reg.student_id,
+                student_code=_student_id_code(reg.student_id),
+                student_name=stu.full_name if stu else f"Student #{reg.student_id}",
+                course_id=reg.course_id,
+                course_name=crs.name if crs else f"Course #{reg.course_id}",
+                batch_id=batch.id if batch else None,
+                batch_name=batch.batch_name if batch else None,
+                razorpay_order_id=reg.latest_order_id,
+                razorpay_payment_id=reg.latest_payment_id,
+                amount_inr=int(reg.fee_amount_snapshot or (crs.fee_amount if crs else 0) or 0),
+                currency="INR",
+                status=pstat,
+                failure_reason=None,
+                refund_status=reg.refund_status or "none",
+                enrollment_mode=reg.enrollment_mode or "manual_unpaid",
+                payment_verified=bool(reg.payment_verified),
+                payment_status=pstat,
+                batch_allocation_status=reg.status,
+                created_at=reg.registered_at,
+                paid_at=reg.paid_at,
             )
         )
     return out
 
 
-@router.post("/admin/payments/transactions/{tx_id}/refund-status")
+@router.post("/admin/payments/migration-policy", response_model=AdminMigrationPolicyResponse)
+def admin_apply_manual_enrollment_migration_policy(
+    payload: AdminMigrationPolicyRequest,
+    db: Session = Depends(get_db),
+    _: dict[str, Any] = Depends(require_admin),
+) -> AdminMigrationPolicyResponse:
+    stmt = select(CourseRegistration).where(
+        CourseRegistration.enrollment_mode == "manual_unpaid",
+        CourseRegistration.payment_verified.is_(False),
+    )
+    if payload.course_id is not None:
+        stmt = stmt.where(CourseRegistration.course_id == payload.course_id)
+    rows = list(db.execute(stmt).scalars().all())
+    affected = 0
+    for reg in rows:
+        if payload.action == "grandfather_legacy_access":
+            reg.payment_required = False
+            reg.payment_status = "waived"
+            affected += 1
+        elif payload.action == "mark_legacy_payment_required":
+            reg.payment_required = True
+            reg.payment_status = "pending"
+            affected += 1
+    db.commit()
+    return AdminMigrationPolicyResponse(
+        affected_count=affected,
+        action=payload.action,
+        message=f"Updated {affected} existing manual enrollment record(s) with policy '{payload.action}'.",
+    )
+
+
+@router.patch("/admin/payments/transactions/{tx_id}/refund", response_model=dict)
 def admin_update_refund_status(
     tx_id: int,
     payload: AdminRefundUpdateRequest,
@@ -674,63 +1367,16 @@ def admin_update_refund_status(
 ) -> dict[str, Any]:
     tx = db.get(CoursePaymentTransaction, tx_id)
     if tx is None:
-        raise HTTPException(status_code=404, detail="Payment transaction not found.")
-    if tx.payment_status not in ("captured", "refunded"):
-        raise HTTPException(status_code=400, detail="Only captured online payments can record refund states.")
-
+        raise HTTPException(status_code=404, detail="Historical transaction record not found.")
     tx.refund_status = payload.refund_status
-    if payload.refund_id.strip():
-        tx.refund_id = payload.refund_id.strip()
-    if payload.note.strip():
-        tx.gateway_error = payload.note.strip()
-    if payload.refund_status == "processed":
-        tx.payment_status = "refunded"
-        tx.refunded_at = utc_now()
-
-    reg = db.get(CourseRegistration, tx.registration_id) if tx.registration_id else None
-    if reg is not None:
-        reg.refund_status = payload.refund_status
-        if payload.refund_status == "processed":
-            reg.payment_status = "refunded"
-            reg.payment_verified = False
-
-    db.commit()
-    return {"updated": True, "transaction_id": tx.id, "refund_status": tx.refund_status, "payment_status": tx.payment_status}
-
-
-@router.post("/admin/payments/migration-policy")
-def admin_apply_manual_enrollment_migration_policy(
-    payload: AdminManualMigrationPolicyRequest,
-    db: Session = Depends(get_db),
-    _: dict[str, Any] = Depends(require_admin),
-) -> dict[str, Any]:
-    """
-    Explicit Admin policy for pre-payment manual enrollments:
-    NEVER automatically marks unpaid students as Paid or Payment Verified.
-    """
-    stmt = select(CourseRegistration).where(CourseRegistration.enrollment_mode == "manual_unpaid")
-    if payload.registration_ids:
-        stmt = stmt.where(CourseRegistration.id.in_(payload.registration_ids))
-    rows = list(db.execute(stmt).scalars().all())
-    updated = 0
-    for r in rows:
-        if r.payment_verified or r.payment_status == "paid":
-            continue
-        if payload.policy == "keep_manual_unpaid_authorized":
-            r.payment_required = False
-            r.payment_status = "deferred"
-            r.payment_verified = False
-        elif payload.policy == "require_payment_for_future_unpaid":
-            if not r.authorized_by_admin:
-                r.payment_required = True
-                r.payment_status = "pending"
-                r.payment_verified = False
-                r.enrollment_mode = "paid_online"
-                r.status = "pending_payment"
-        updated += 1
+    if tx.registration_id:
+        reg = db.get(CourseRegistration, tx.registration_id)
+        if reg is not None:
+            reg.refund_status = payload.refund_status
     db.commit()
     return {
-        "updated_count": updated,
-        "policy": payload.policy,
-        "note": "Existing unpaid enrollments preserved cleanly without ever marking unpaid rows as Paid.",
+        "ok": True,
+        "transaction_id": tx.id,
+        "refund_status": tx.refund_status,
+        "notes": payload.notes,
     }

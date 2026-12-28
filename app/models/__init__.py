@@ -49,6 +49,15 @@ from app.models.fun_zone import (
 )
 from app.models.learning import LearningTopic, StudentQuizAttempt, TopicQuizQuestion
 from app.models.module_rounds import ModuleRound, StudentModuleRoundRecord
+from app.models.payments import (
+    CouponReservation,
+    CoursePaymentSubmission,
+    DiscountCoupon,
+    PaymentAuditLog,
+    PaymentMediaBlob,
+    PaymentReceipt,
+    PaymentSettings,
+)
 from app.models.rewards import (
     DinoAccessory,
     GameAttempt,
@@ -146,4 +155,11 @@ __all__ = [
     "CourseRegistration",
     "BatchStudentMembership",
     "CoursePaymentTransaction",
+    "PaymentMediaBlob",
+    "PaymentSettings",
+    "DiscountCoupon",
+    "CoursePaymentSubmission",
+    "CouponReservation",
+    "PaymentReceipt",
+    "PaymentAuditLog",
 ]

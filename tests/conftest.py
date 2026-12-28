@@ -33,7 +33,14 @@ get_settings.cache_clear()
 
 @pytest.fixture(scope="session", autouse=True)
 def _migrate_isolated_test_database() -> None:
-    """Ensure the separate PostgreSQL test DB schema is at Alembic head."""
+    """Ensure the separate test DB schema is up to date (Alembic on PostgreSQL, metadata on SQLite)."""
+    if TEST_DB_URL.startswith("sqlite"):
+        from app.db.base import Base
+        from app.db.session import engine
+        import app.models  # noqa: F401
+
+        Base.metadata.create_all(bind=engine)
+        return
     alembic_cfg = Config(str(BACKEND_DIR / "alembic.ini"))
     alembic_cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
     command.upgrade(alembic_cfg, "head")

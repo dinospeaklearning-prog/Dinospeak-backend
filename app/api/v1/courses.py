@@ -266,10 +266,13 @@ def student_join_course(
             ),
         )
 
-    if settings.PAYMENT_ENABLED and int(course.fee_amount or 0) > 0:
+    if int(course.fee_amount or 0) > 0:
         raise HTTPException(
             status_code=status.HTTP_402_PAYMENT_REQUIRED,
-            detail="Online payment is active. Complete Razorpay Checkout to confirm enrollment for this course.",
+            detail=(
+                f"Course fee is ₹{int(course.fee_amount or 0)}. "
+                "Please complete Online UPI, Offline Payment, or Coupon submission for Admin verification."
+            ),
         )
 
     if existing is not None:
