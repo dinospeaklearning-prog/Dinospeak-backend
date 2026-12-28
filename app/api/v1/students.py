@@ -50,7 +50,7 @@ def register_student(
     if existing_phone is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="A student with this mobile number is already registered.",
+            detail="This mobile number is already registered.",
         )
 
     raw_secret = payload.password if payload.password is not None else payload.passcode

@@ -4,8 +4,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-PHONE_CLEAN_RE = re.compile(r"[\s\-().]+")
-INDIAN_MOBILE_RE = re.compile(r"^(?:\+91|91|0)?([6-9]\d{9})$")
+INDIAN_LOCAL_10_RE = re.compile(r"^[6-9][0-9]{9}$")
 EMAIL_VALID_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
 HAS_ALPHA_OR_TAMIL_RE = re.compile(r"[A-Za-z\u0B80-\u0BFF]")
 
@@ -18,28 +17,42 @@ def normalize_email(value: str) -> str:
     return cleaned
 
 
+def extract_indian_mobile_10(value: str) -> str:
+    """Validate strict Indian mobile number (10 digits starting 6-9, optional +91 prefix) and return 10 digits."""
+    raw = (value or "").strip()
+    if not raw:
+        raise ValueError("Please enter your mobile number.")
+
+    if raw.startswith("+91"):
+        rest = raw[3:].lstrip(" -")
+    else:
+        rest = raw
+
+    if not rest:
+        raise ValueError("Please enter your mobile number.")
+    if not re.fullmatch(r"[0-9]+", rest):
+        raise ValueError("Enter a valid Indian mobile number starting with 6, 7, 8 or 9.")
+    if len(rest) != 10:
+        raise ValueError("Mobile number must contain exactly 10 digits.")
+    if not INDIAN_LOCAL_10_RE.match(rest):
+        raise ValueError("Enter a valid Indian mobile number starting with 6, 7, 8 or 9.")
+    return rest
+
+
 def normalize_phone_number(value: str) -> str:
-    """Validate an Indian mobile number (with optional +91/91/0) and normalize before storing."""
-    cleaned = PHONE_CLEAN_RE.sub("", value.strip())
-    match = INDIAN_MOBILE_RE.match(cleaned)
-    if not match:
-        raise ValueError(
-            "Enter a valid 10-digit Indian mobile number (optional +91)."
-        )
-    ten_digits = match.group(1)
-    if cleaned.startswith("+91") or (len(cleaned) == 12 and cleaned.startswith("91")):
-        return f"+91{ten_digits}"
-    return ten_digits
+    """Validate an Indian mobile number (optional leading +91) and normalize to +91XXXXXXXXXX."""
+    return f"+91{extract_indian_mobile_10(value)}"
 
 
 def phone_lookup_candidates(value: str) -> list[str]:
     """Return canonical stored variants (10-digit and +91-prefixed) for Indian mobile matching."""
-    cleaned = PHONE_CLEAN_RE.sub("", value.strip())
-    match = INDIAN_MOBILE_RE.match(cleaned)
-    if not match:
+    raw = (value or "").strip()
+    try:
+        ten_digits = extract_indian_mobile_10(raw)
+        return [ten_digits, f"+91{ten_digits}"]
+    except ValueError:
+        cleaned = re.sub(r"[\s\-()]+", "", raw)
         return [cleaned] if cleaned else []
-    ten_digits = match.group(1)
-    return [ten_digits, f"+91{ten_digits}"]
 
 
 class StudentCreate(BaseModel):
@@ -172,6 +185,35 @@ class StudentProfileCompleteRequest(BaseModel):
     @classmethod
     def validate_complete_email(cls, value: str) -> str:
         return normalize_email(value)
+
+
+class StudentProfileUpdateRequest(BaseModel):
+    """Authenticated edit-profile payload allowing permitted identity fields only (never class/coins/XP)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    full_name: str = Field(..., min_length=2, max_length=120)
+    email: str = Field(..., min_length=5, max_length=255)
+    phone_number: str = Field(..., min_length=10, max_length=20)
+    current_password: str | None = Field(default=None, max_length=128)
+
+    @field_validator("full_name")
+    @classmethod
+    def validate_edit_full_name(cls, value: str) -> str:
+        trimmed = " ".join(value.strip().split())
+        if len(trimmed) < 2 or not HAS_ALPHA_OR_TAMIL_RE.search(trimmed):
+            raise ValueError("Full name must contain at least 2 letters.")
+        return trimmed
+
+    @field_validator("email")
+    @classmethod
+    def validate_edit_email(cls, value: str) -> str:
+        return normalize_email(value)
+
+    @field_validator("phone_number")
+    @classmethod
+    def validate_edit_phone(cls, value: str) -> str:
+        return normalize_phone_number(value)
 
 
 class StudentPasscodeUpdate(BaseModel):

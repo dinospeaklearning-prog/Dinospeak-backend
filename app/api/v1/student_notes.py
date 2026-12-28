@@ -21,7 +21,9 @@ from app.models.study import AIStudyNote, Chapter, DirectStudyPdf, StudyMaterial
 from app.services.module_rounds_service import ensure_dino_accessories_seeded
 from app.schemas.student import (
     StudentProfileCompleteRequest,
+    StudentProfileUpdateRequest,
     StudentSessionProfile,
+    extract_indian_mobile_10,
     phone_lookup_candidates,
 )
 from app.schemas.study import (
@@ -235,6 +237,98 @@ def get_current_student_profile(
     )
 
 
+@router.patch(
+    "/profile",
+    response_model=StudentSessionProfile,
+    summary="Update permitted student profile details (full name, email, Indian mobile number)",
+)
+def update_student_profile(
+    payload: StudentProfileUpdateRequest,
+    db: Session = Depends(get_db),
+    student: dict[str, Any] = Depends(require_student),
+) -> StudentSessionProfile:
+    student_id = int(student["student_id"])
+    row = db.execute(select(Student).where(Student.id == student_id)).scalar_one_or_none()
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Student account no longer exists.",
+        )
+
+    existing_email = (row.email or "").strip().lower()
+    email_changed = payload.email != existing_email
+
+    new_ten = extract_indian_mobile_10(payload.phone_number)
+    try:
+        old_ten = extract_indian_mobile_10(row.phone_number)
+        phone_changed = new_ten != old_ten
+    except ValueError:
+        phone_changed = True
+
+    if email_changed or phone_changed:
+        secret = (payload.current_password or "").strip()
+        if not secret or not row.pin_hash or not verify_password_hash(secret, row.pin_hash):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Please enter your correct current password to change email or mobile number.",
+            )
+
+    if email_changed:
+        email_conflict = db.execute(
+            select(Student.id).where(Student.email == payload.email, Student.id != row.id)
+        ).scalar_one_or_none()
+        if email_conflict is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This email address is already linked to another student account.",
+            )
+
+    candidates = phone_lookup_candidates(payload.phone_number)
+    phone_conflict = db.execute(
+        select(Student.id).where(
+            Student.phone_number.in_(candidates or [payload.phone_number]),
+            Student.id != row.id,
+        )
+    ).scalar_one_or_none()
+    if phone_conflict is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This mobile number is already registered.",
+        )
+
+    row.full_name = payload.full_name
+    row.email = payload.email
+    row.phone_number = payload.phone_number
+    summary, _, _ = sync_student_rewards_and_progress(db, row.id, row.class_level)
+    equipped = _equipped_accessories_for_student(db, row.id)
+    db.commit()
+    db.refresh(row)
+    return StudentSessionProfile(
+        id=row.id,
+        full_name=row.full_name,
+        email=row.email,
+        phone_number=row.phone_number,
+        class_level=row.class_level,
+        class_label=f"Class {row.class_level}",
+        location=row.location or "",
+        account_status=row.account_status,
+        created_at=row.created_at,
+        last_login_at=row.last_login_at,
+        total_xp=summary.total_xp,
+        coins_balance=summary.coins_balance,
+        streak_days=summary.streak_days,
+        lessons_completed=summary.lessons_completed,
+        lessons_total=summary.lessons_total,
+        practice_completed=summary.practice_completed,
+        practice_target=summary.practice_target,
+        level=summary.level,
+        level_title=summary.level_title,
+        unlocked_badges_count=summary.unlocked_badges_count,
+        total_badges_count=summary.total_badges_count,
+        equipped_accessories=equipped,
+    )
+
+
 @router.post(
     "/profile/complete",
     response_model=StudentSessionProfile,
@@ -263,6 +357,98 @@ def complete_student_profile(
     row.email = payload.email
     if payload.location is not None:
         row.location = payload.location.strip()
+    summary, _, _ = sync_student_rewards_and_progress(db, row.id, row.class_level)
+    equipped = _equipped_accessories_for_student(db, row.id)
+    db.commit()
+    db.refresh(row)
+    return StudentSessionProfile(
+        id=row.id,
+        full_name=row.full_name,
+        email=row.email,
+        phone_number=row.phone_number,
+        class_level=row.class_level,
+        class_label=f"Class {row.class_level}",
+        location=row.location or "",
+        account_status=row.account_status,
+        created_at=row.created_at,
+        last_login_at=row.last_login_at,
+        total_xp=summary.total_xp,
+        coins_balance=summary.coins_balance,
+        streak_days=summary.streak_days,
+        lessons_completed=summary.lessons_completed,
+        lessons_total=summary.lessons_total,
+        practice_completed=summary.practice_completed,
+        practice_target=summary.practice_target,
+        level=summary.level,
+        level_title=summary.level_title,
+        unlocked_badges_count=summary.unlocked_badges_count,
+        total_badges_count=summary.total_badges_count,
+        equipped_accessories=equipped,
+    )
+
+
+@router.patch(
+    "/profile",
+    response_model=StudentSessionProfile,
+    summary="Update permitted student profile details (full name, email, Indian mobile number)",
+)
+def update_student_profile(
+    payload: StudentProfileUpdateRequest,
+    db: Session = Depends(get_db),
+    student: dict[str, Any] = Depends(require_student),
+) -> StudentSessionProfile:
+    student_id = int(student["student_id"])
+    row = db.execute(select(Student).where(Student.id == student_id)).scalar_one_or_none()
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Student account no longer exists.",
+        )
+
+    existing_email = (row.email or "").strip().lower()
+    email_changed = payload.email != existing_email
+
+    new_ten = extract_indian_mobile_10(payload.phone_number)
+    try:
+        old_ten = extract_indian_mobile_10(row.phone_number)
+        phone_changed = new_ten != old_ten
+    except ValueError:
+        phone_changed = True
+
+    if email_changed or phone_changed:
+        secret = (payload.current_password or "").strip()
+        if not secret or not row.pin_hash or not verify_password_hash(secret, row.pin_hash):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Please enter your correct current password to change email or mobile number.",
+            )
+
+    if email_changed:
+        email_conflict = db.execute(
+            select(Student.id).where(Student.email == payload.email, Student.id != row.id)
+        ).scalar_one_or_none()
+        if email_conflict is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This email address is already linked to another student account.",
+            )
+
+    candidates = phone_lookup_candidates(payload.phone_number)
+    phone_conflict = db.execute(
+        select(Student.id).where(
+            Student.phone_number.in_(candidates or [payload.phone_number]),
+            Student.id != row.id,
+        )
+    ).scalar_one_or_none()
+    if phone_conflict is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This mobile number is already registered.",
+        )
+
+    row.full_name = payload.full_name
+    row.email = payload.email
+    row.phone_number = payload.phone_number
     summary, _, _ = sync_student_rewards_and_progress(db, row.id, row.class_level)
     equipped = _equipped_accessories_for_student(db, row.id)
     db.commit()

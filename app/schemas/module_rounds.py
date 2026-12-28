@@ -333,6 +333,8 @@ class AdminRewardCreateRequest(BaseModel):
         return v.strip().upper().replace(" ", "_")
 
 
+from app.schemas.student import normalize_phone_number
+
 class AdminRewardUpdateRequest(BaseModel):
     title: str | None = Field(default=None, min_length=2, max_length=100)
     description: str | None = Field(default=None, min_length=4, max_length=400)
@@ -342,10 +344,15 @@ class AdminRewardUpdateRequest(BaseModel):
 
 class StudentForgotPasswordRequest(BaseModel):
     email: str = Field(..., min_length=4, max_length=255)
-    phone_number: str = Field(..., min_length=8, max_length=20)
+    phone_number: str = Field(..., min_length=10, max_length=20)
     class_level: int = Field(..., ge=1, le=12)
     new_password: str = Field(..., min_length=6, max_length=128)
     confirm_password: str = Field(..., min_length=6, max_length=128)
+
+    @field_validator("phone_number")
+    @classmethod
+    def validate_fp_phone(cls, val: str) -> str:
+        return normalize_phone_number(val)
 
     @field_validator("confirm_password")
     @classmethod
