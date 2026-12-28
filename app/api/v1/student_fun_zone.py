@@ -664,12 +664,12 @@ def evaluate_and_complete_drawing_round(
         db.add(pr)
 
     # Reject blank, sparse, or excessive random outside scribbling deterministically
-    not_blank = payload.colored_pixels_count >= 350 or payload.interior_coverage_pct >= 20
+    not_blank = payload.colored_pixels_count >= 350 or payload.interior_coverage_pct >= 12
     accepted = (
         not_blank
-        and payload.interior_coverage_pct >= 25
-        and payload.outside_spill_ratio <= 0.65
-        and payload.score >= 60
+        and (payload.interior_coverage_pct >= 15 or payload.colored_pixels_count >= 1200)
+        and payload.outside_spill_ratio <= 0.72
+        and payload.score >= 55
     )
     effective_score = int(payload.score) if not_blank else 0
 
@@ -737,8 +737,8 @@ def evaluate_and_complete_drawing_round(
         )
     else:
         if not not_blank:
-            msg = "Your canvas looks empty! Fill colours inside the picture before tapping Done."
-        elif payload.outside_spill_ratio > 0.65:
+            msg = "Your canvas looks empty! Fill colours inside the picture before tapping Next."
+        elif payload.outside_spill_ratio > 0.72:
             msg = "Try keeping most of your colours neatly inside the outline shapes!"
         else:
             msg = f"Nice start ({effective_score}/100)! Colour a few more parts inside to complete this round."
@@ -1128,157 +1128,6 @@ def save_story_reading_progress(
         total_xp=summary.total_xp,
         level=summary.level,
         message=msg,
-    )
-
-
-@router.post("/drawing/rounds/{code}/complete", response_model=DrawingRoundCompleteResponse)
-def evaluate_and_complete_drawing_round(
-    code: str,
-    payload: DrawingRoundCompleteRequest,
-    db: Session = Depends(get_db),
-    student: dict[str, Any] = Depends(require_student),
-) -> DrawingRoundCompleteResponse:
-    """
-    Deterministic evaluation & auto-save for round-based Drawing & Colouring.
-    Rejects blank/untouched canvases and prevents duplicate XP/Coin rewards.
-    """
-    sid, cls = _student_ctx(student)
-    tpl_list = list(
-        db.execute(
-            select(FunDrawingTemplate)
-            .where(
-                FunDrawingTemplate.mode == "colouring",
-                FunDrawingTemplate.is_published.is_(True),
-                FunDrawingTemplate.class_min <= cls,
-                FunDrawingTemplate.class_max >= cls,
-            )
-            .order_by(FunDrawingTemplate.sort_order.asc(), FunDrawingTemplate.id.asc())
-        ).scalars().all()
-    )
-    tpl_idx = next((idx for idx, row in enumerate(tpl_list) if row.code == code), -1)
-    if tpl_idx < 0:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Drawing round not found.")
-    tpl = tpl_list[tpl_idx]
-    next_round_code = tpl_list[tpl_idx + 1].code if tpl_idx + 1 < len(tpl_list) else None
-
-    pr = db.execute(
-        select(FunStudentDrawingProgress).where(
-            FunStudentDrawingProgress.student_id == sid,
-            FunStudentDrawingProgress.template_code == tpl.code,
-        )
-    ).scalar_one_or_none()
-    if pr is None:
-        pr = FunStudentDrawingProgress(
-            student_id=sid,
-            template_code=tpl.code,
-            completed=False,
-            best_score=0,
-            interior_coverage_pct=0,
-            outside_spill_ratio=0.0,
-            attempts_count=0,
-            xp_awarded=0,
-            coins_awarded=0,
-        )
-        db.add(pr)
-
-    # Reject blank, sparse, or excessive random outside scribbling deterministically
-    not_blank = payload.colored_pixels_count >= 350 or payload.interior_coverage_pct >= 20
-    accepted = (
-        not_blank
-        and payload.interior_coverage_pct >= 25
-        and payload.outside_spill_ratio <= 0.65
-        and payload.score >= 60
-    )
-    effective_score = int(payload.score) if not_blank else 0
-
-    pr.attempts_count += 1
-    pr.interior_coverage_pct = max(int(pr.interior_coverage_pct or 0), int(payload.interior_coverage_pct))
-    pr.outside_spill_ratio = float(payload.outside_spill_ratio)
-    if accepted:
-        pr.best_score = max(int(pr.best_score or 0), effective_score)
-
-    saved_art_out: StudentArtworkOut | None = None
-    xp_earned = 0
-    coins_earned = 0
-
-    if accepted:
-        existing_art = db.execute(
-            select(FunStudentArtwork)
-            .where(
-                FunStudentArtwork.student_id == sid,
-                FunStudentArtwork.template_code == tpl.code,
-                FunStudentArtwork.mode == "colouring",
-            )
-            .order_by(FunStudentArtwork.id.desc())
-            .limit(1)
-        ).scalar_one_or_none()
-
-        if not pr.completed:
-            pr.completed = True
-            pr.completed_at = datetime.now(timezone.utc)
-            xp_earned = 20
-            coins_earned = 10
-            pr.xp_awarded += xp_earned
-            pr.coins_awarded += coins_earned
-            msg = f"Round completed ({effective_score}/100)! +{xp_earned} XP & +{coins_earned} Dino Coins!"
-        else:
-            msg = f"Awesome colouring ({effective_score}/100)! Artwork updated."
-
-        if existing_art is None:
-            existing_art = FunStudentArtwork(
-                student_id=sid,
-                title=tpl.title,
-                mode="colouring",
-                template_code=tpl.code,
-                canvas_data=payload.canvas_data,
-                thumbnail_url=payload.thumbnail_url,
-                xp_awarded=0,
-                coins_awarded=0,
-            )
-            db.add(existing_art)
-            db.flush()
-        else:
-            existing_art.canvas_data = payload.canvas_data
-            existing_art.thumbnail_url = payload.thumbnail_url
-
-        saved_art_out = StudentArtworkOut(
-            id=existing_art.id,
-            title=existing_art.title,
-            mode=existing_art.mode,
-            template_code=existing_art.template_code,
-            canvas_data=existing_art.canvas_data,
-            thumbnail_url=existing_art.thumbnail_url,
-            xp_awarded=existing_art.xp_awarded,
-            coins_awarded=existing_art.coins_awarded,
-            created_at=existing_art.created_at,
-            updated_at=existing_art.updated_at,
-        )
-    else:
-        if not not_blank:
-            msg = "Your canvas looks empty! Fill colours inside the picture before tapping Done."
-        elif payload.outside_spill_ratio > 0.65:
-            msg = "Try keeping most of your colours neatly inside the outline shapes!"
-        else:
-            msg = f"Nice start ({effective_score}/100)! Colour a few more parts inside to complete this round."
-
-    summary, _, _ = sync_student_rewards_and_progress(db, sid, cls)
-    db.commit()
-
-    return DrawingRoundCompleteResponse(
-        accepted=accepted,
-        completed=bool(pr.completed),
-        score=effective_score,
-        best_score=int(pr.best_score or 0),
-        next_round_code=next_round_code if accepted else None,
-        artwork=saved_art_out,
-        reward=FunRewardResult(
-            xp_earned=xp_earned,
-            coins_earned=coins_earned,
-            coins_balance=summary.coins_balance,
-            total_xp=summary.total_xp,
-            level=summary.level,
-            message=msg,
-        ),
     )
 
 

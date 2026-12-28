@@ -12,8 +12,9 @@ TEST_PHONE = "9555000099"
 
 
 def _cleanup_test_student() -> None:
+    variants = [TEST_PHONE, f"+91 {TEST_PHONE}", f"+91{TEST_PHONE}"]
     with SessionLocal() as db:
-        db.execute(delete(Student).where(Student.phone_number == TEST_PHONE))
+        db.execute(delete(Student).where(Student.phone_number.in_(variants)))
         db.commit()
 
 

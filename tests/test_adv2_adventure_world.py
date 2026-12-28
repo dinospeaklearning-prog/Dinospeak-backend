@@ -17,8 +17,9 @@ TEST_PHONES = ["9555000201", "9555000202", "9555000203"]
 
 
 def _cleanup_test_entities() -> None:
+    variants = [v for p in TEST_PHONES for v in (p, f"+91 {p}", f"+91{p}")]
     with SessionLocal() as db:
-        db.execute(delete(Student).where(Student.phone_number.in_(TEST_PHONES)))
+        db.execute(delete(Student).where(Student.phone_number.in_(variants)))
         # Clean up any custom test round > 100 or test edits on Round 21
         db.execute(delete(AdventureRound).where(AdventureRound.round_number > 100))
         rnd21 = db.query(AdventureRound).filter(AdventureRound.round_number == 21).first()
