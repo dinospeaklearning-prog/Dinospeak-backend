@@ -19,6 +19,12 @@ from app.models.academy import (
     AcademyXpTransaction,
 )
 from app.models.admin import AdminAccount, AdminSession, SystemRuntimeSecret
+from app.models.advertisements import (
+    Advertisement,
+    AdvertisementEventNonce,
+    AdvertisementMediaBlob,
+    AdvertisementSettings,
+)
 from app.models.adventure import (
     AdventureRound,
     StudentAdventureMilestone,
@@ -90,6 +96,10 @@ __all__ = [
     "AdminAccount",
     "AdminSession",
     "SystemRuntimeSecret",
+    "Advertisement",
+    "AdvertisementMediaBlob",
+    "AdvertisementSettings",
+    "AdvertisementEventNonce",
     "AcademyClass",
     "AcademyClassEntitlement",
     "AcademyXpTransaction",
