@@ -1,5 +1,6 @@
 """SQLAlchemy ORM models for DinoSpeak."""
 
+from app.models.achievements import StudentAchievement
 from app.models.academy import (
     AcademyAssignment,
     AcademyAttendancePolicy,
@@ -93,6 +94,7 @@ from app.models.teacher import (
 )
 
 __all__ = [
+    "StudentAchievement",
     "AdminAccount",
     "AdminSession",
     "SystemRuntimeSecret",

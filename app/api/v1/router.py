@@ -1,5 +1,6 @@
 from fastapi import APIRouter
 
+from app.api.v1.achievements import router as achievements_router
 from app.api.v1.academy_admin import router as academy_admin_router
 from app.api.v1.academy_student import router as academy_student_router
 from app.api.v1.admin import router as admin_router
@@ -56,3 +57,4 @@ api_v1_router.include_router(teacher_router)
 api_v1_router.include_router(courses_router)
 api_v1_router.include_router(payments_router)
 api_v1_router.include_router(advertisements_router)
+api_v1_router.include_router(achievements_router)
