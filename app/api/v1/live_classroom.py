@@ -544,6 +544,13 @@ def teacher_start_live_classroom(
         sess.camera_active = payload.camera_active
         sess.mic_active = payload.mic_active
         cls.status = "live"
+        # Clear stale WebRTC SDP/ICE signals on teacher reconnect so peers renegotiate cleanly
+        db.execute(
+            delete(AcademyLiveSignal).where(
+                AcademyLiveSignal.session_id == sess.id,
+                AcademyLiveSignal.signal_type.in_(["webrtc_offer", "webrtc_answer", "webrtc_ice", "webrtc_need_offer"]),
+            )
+        )
 
     db.commit()
     db.refresh(sess)
@@ -1359,6 +1366,18 @@ def student_join_live_classroom(
         att.left_at = None
         att.rejoin_count = int(att.rejoin_count or 0) + 1
 
+    # Clear stale WebRTC SDP/ICE signals for this student from prior connections so rejoin starts clean
+    db.execute(
+        delete(AcademyLiveSignal).where(
+            AcademyLiveSignal.session_id == sess.id,
+            AcademyLiveSignal.signal_type.in_(["webrtc_offer", "webrtc_answer", "webrtc_ice", "webrtc_need_offer"]),
+            (
+                (AcademyLiveSignal.to_peer_id == student_peer)
+                | (AcademyLiveSignal.from_peer_id == student_peer)
+            ),
+        )
+    )
+
     db.commit()
     teacher = _get_assigned_teacher(db, class_id)
     return _serialize_session_and_sync(
@@ -1455,8 +1474,8 @@ def student_send_live_signal(
         raise HTTPException(status_code=403, detail="Students are strictly restricted to audio-only participation.")
     if payload.signal_type == "webrtc_answer" and isinstance(payload.payload, dict):
         sdp_raw = str(payload.payload.get("sdp") or "")
-        if "m=video" in sdp_raw:
-            video_section = sdp_raw.split("m=video", 1)[1].split("m=", 1)[0]
+        for section in sdp_raw.split("m=video")[1:]:
+            video_section = section.split("m=", 1)[0]
             if "a=sendrecv" in video_section or "a=sendonly" in video_section:
                 raise HTTPException(
                     status_code=403,
