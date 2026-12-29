@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
@@ -47,6 +47,7 @@ def _student_ctx(student: dict[str, Any]) -> tuple[int, int, str]:
 
 @router.get("/map", response_model=AdventureMapResponse)
 def get_adventure_map(
+    scope: str = Query(default="full", pattern="^(initial|full)$"),
     db: Session = Depends(get_db),
     student: dict[str, Any] = Depends(require_student),
 ) -> AdventureMapResponse:
@@ -56,6 +57,7 @@ def get_adventure_map(
         student_id=student_id,
         student_name=student_name,
         class_level=class_level,
+        scope=scope,
     )
 
 

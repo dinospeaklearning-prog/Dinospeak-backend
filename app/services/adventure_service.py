@@ -1,7 +1,9 @@
 """Business logic for 100-round Dino Adventure World, sequential unlocking, milestones & badges."""
 
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import re
+import time
 from typing import Any
 
 from sqlalchemy import func, select
@@ -35,7 +37,12 @@ from app.services.adventure_content import (
     grade_band_for_class,
     world_for_round,
 )
-from app.services.games_service import sync_student_rewards_and_progress
+from app.models.rewards import GameAttempt, Reward, StudentReward
+from app.services.games_service import (
+    ensure_reward_catalog,
+    get_student_fast_adventure_totals,
+    sync_student_rewards_and_progress,
+)
 from app.services.speaking_ai import evaluate_pronunciation
 
 # 15 Signature Dino Achievement Badges matching the Adventure World cabinet
@@ -180,6 +187,56 @@ def _stars_for_score(score_percent: int, passed: bool) -> int:
     return 1
 
 
+@dataclass(frozen=True)
+class _CachedRoundMeta:
+    round_number: int
+    world_number: int
+    world_name: str
+    world_theme: str
+    title: str
+    activity_type: str
+    is_published: bool
+    min_pass_score: int
+    xp_reward: int
+    points_reward: int
+
+
+_ADV_META_CACHE: tuple[float, list[_CachedRoundMeta]] | None = None
+_ADV_META_TTL_SEC = 45.0
+
+
+def invalidate_adventure_rounds_cache() -> None:
+    """Clear in-process Adventure rounds metadata cache after admin edits."""
+    global _ADV_META_CACHE
+    _ADV_META_CACHE = None
+
+
+def _get_cached_adventure_rounds_meta(db: Session) -> list[_CachedRoundMeta]:
+    global _ADV_META_CACHE
+    now = time.monotonic()
+    if _ADV_META_CACHE is not None and (now - _ADV_META_CACHE[0]) < _ADV_META_TTL_SEC:
+        return _ADV_META_CACHE[1]
+
+    rounds = ensure_adventure_world_seeded(db, load_full=False)
+    meta = [
+        _CachedRoundMeta(
+            round_number=r.round_number,
+            world_number=r.world_number,
+            world_name=r.world_name,
+            world_theme=r.world_theme,
+            title=r.title,
+            activity_type=r.activity_type,
+            is_published=r.is_published,
+            min_pass_score=r.min_pass_score,
+            xp_reward=r.xp_reward,
+            points_reward=r.points_reward,
+        )
+        for r in rounds
+    ]
+    _ADV_META_CACHE = (now, meta)
+    return meta
+
+
 def ensure_adventure_world_seeded(db: Session, *, load_full: bool = True) -> list[AdventureRound]:
     """Ensure Rounds 1..100 exist idempotently without modifying existing admin edits."""
     existing_count = int(db.execute(select(func.count(AdventureRound.id))).scalar_one() or 0)
@@ -300,7 +357,7 @@ def _questions_for_round(round_obj: AdventureRound, class_level: int) -> list[di
 
 
 def _compute_next_playable_round(
-    rounds: list[AdventureRound],
+    rounds: list[Any],
     highest_completed_round: int,
 ) -> int:
     candidate = highest_completed_round + 1
@@ -413,11 +470,11 @@ def get_student_adventure_map(
     student_id: int,
     student_name: str,
     class_level: int,
+    scope: str = "full",
 ) -> AdventureMapResponse:
-    rounds = ensure_adventure_world_seeded(db, load_full=False)
+    rounds = _get_cached_adventure_rounds_meta(db)
     state = ensure_student_adventure_state(db, student_id)
-    progress, reward_badges, _ = sync_student_rewards_and_progress(db, student_id, class_level)
-    db.commit()
+    fast_stats = get_student_fast_adventure_totals(db, student_id)
 
     records = db.execute(
         select(StudentAdventureRoundRecord).where(
@@ -435,11 +492,15 @@ def get_student_adventure_map(
     claimed_milestones = {c.milestone_round for c in claimed_rows}
 
     next_unlocked_num = _compute_next_playable_round(rounds, state.highest_completed_round)
+    current_world_num = max(1, ((next_unlocked_num - 1) // 10) + 1)
+
+    world_groups: dict[int, list[_CachedRoundMeta]] = {}
     node_list: list[AdventureMapRoundNodeOut] = []
 
-    world_groups: dict[int, list[AdventureRound]] = {}
     for rnd in rounds:
         world_groups.setdefault(rnd.world_number, []).append(rnd)
+        if scope == "initial" and rnd.world_number not in (1, current_world_num):
+            continue
         rec = rec_by_num.get(rnd.round_number)
         is_completed = rnd.round_number in completed_set
         if is_completed:
@@ -499,23 +560,49 @@ def get_student_adventure_map(
             )
         )
 
-    game_best_map = {
-        a.activity_key.replace("game:", ""): a.best_score_percent
-        for a in progress.activities
-        if a.activity_key.startswith("game:")
-    }
-    adv_badges = _build_adventure_badges_list(
-        db,
-        student_id=student_id,
-        class_level=class_level,
-        completed_rounds=completed_set,
-        best_by_round={k: v.best_score_percent for k, v in rec_by_num.items()},
-        reward_badges=reward_badges,
-        streak_days=progress.streak_days,
-        game_best_by_type=game_best_map,
-        speaking_count=progress.speaking_attempts_count,
-    )
-    milestones = _build_milestones_list(rounds, list(claimed_rows), state.highest_completed_round)
+    award_rows = db.execute(
+        select(Reward.code, Reward.points_value, StudentReward.awarded_at)
+        .join(StudentReward, StudentReward.reward_id == Reward.id)
+        .where(StudentReward.student_id == student_id, Reward.is_active.is_(True))
+    ).all()
+    unlocked_badge_codes = {r[0] for r in award_rows}
+
+    if scope == "initial":
+        adv_badges = []
+        milestones = []
+        unlocked_badges_count = len(unlocked_badge_codes)
+        total_badges_count = len(SIGNATURE_BADGE_SPECS)
+    else:
+        game_attempt_rows = db.execute(
+            select(GameAttempt.game_type, func.max(GameAttempt.score_percent))
+            .where(GameAttempt.student_id == student_id)
+            .group_by(GameAttempt.game_type)
+        ).all()
+        game_best_map = {str(gt): int(mx or 0) for gt, mx in game_attempt_rows}
+
+        class _BadgeStub:
+            def __init__(self, code: str, pts: int, at: Any):
+                self.code = code
+                self.points_value = pts
+                self.unlocked = True
+                self.awarded_at = at
+                self.color_tone = "amber"
+
+        reward_stubs = [_BadgeStub(str(c), int(pv or 50), at) for c, pv, at in award_rows]
+        adv_badges = _build_adventure_badges_list(
+            db,
+            student_id=student_id,
+            class_level=class_level,
+            completed_rounds=completed_set,
+            best_by_round={k: v.best_score_percent for k, v in rec_by_num.items()},
+            reward_badges=reward_stubs,
+            streak_days=0,
+            game_best_by_type=game_best_map,
+            speaking_count=int(fast_stats["speaking_count"]),
+        )
+        milestones = _build_milestones_list(rounds, list(claimed_rows), state.highest_completed_round)
+        unlocked_badges_count = sum(1 for b in adv_badges if b.unlocked)
+        total_badges_count = len(adv_badges)
 
     return AdventureMapResponse(
         student_id=student_id,
@@ -529,14 +616,14 @@ def get_student_adventure_map(
         current_round=next_unlocked_num,
         highest_completed_round=state.highest_completed_round,
         resumable_round=state.active_round_number,
-        total_xp=progress.total_xp,
-        coins_balance=progress.coins_balance,
-        level=progress.level,
-        level_title=progress.level_title,
-        total_stars=progress.total_stars,
-        streak_days=progress.streak_days,
-        unlocked_badges_count=sum(1 for b in adv_badges if b.unlocked),
-        total_badges_count=len(adv_badges),
+        total_xp=int(fast_stats["total_xp"]),
+        coins_balance=int(fast_stats["coins_balance"]),
+        level=int(fast_stats["level"]),
+        level_title=str(fast_stats["level_title"]),
+        total_stars=int(fast_stats["total_stars"]),
+        streak_days=0,
+        unlocked_badges_count=unlocked_badges_count,
+        total_badges_count=total_badges_count,
         worlds=worlds_out,
         rounds=node_list,
         milestones=milestones,

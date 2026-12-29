@@ -17,7 +17,11 @@ from app.schemas.adventure import (
     AdminAdventureRoundUpdateRequest,
 )
 from app.services.adventure_content import world_for_round
-from app.services.adventure_service import admin_round_to_out, ensure_adventure_world_seeded
+from app.services.adventure_service import (
+    admin_round_to_out,
+    ensure_adventure_world_seeded,
+    invalidate_adventure_rounds_cache,
+)
 
 router = APIRouter(prefix="/admin/adventure", tags=["admin-adventure"])
 
@@ -131,6 +135,7 @@ def create_admin_adventure_round(
     )
     db.add(rnd)
     db.commit()
+    invalidate_adventure_rounds_cache()
     db.refresh(rnd)
     return admin_round_to_out(rnd)
 
@@ -174,6 +179,7 @@ def update_admin_adventure_round(
         rnd.class_variants = _serialize_variants(payload.class_variants)
 
     db.commit()
+    invalidate_adventure_rounds_cache()
     db.refresh(rnd)
     return admin_round_to_out(rnd)
 
@@ -209,6 +215,7 @@ def publish_admin_adventure_round(
 
     rnd.is_published = payload.publish
     db.commit()
+    invalidate_adventure_rounds_cache()
     db.refresh(rnd)
     return admin_round_to_out(rnd)
 

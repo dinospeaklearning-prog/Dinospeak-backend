@@ -321,3 +321,55 @@ def test_adventure_world_100_rounds_unlocking_replay_milestones_and_admin() -> N
         assert r101_res.json()["round_number"] == 101
     finally:
         _cleanup_test_entities()
+
+
+def test_adventure_map_scope_initial_and_fast_xp_parity() -> None:
+    """Verify scope=initial fast boot payload and exact XP/Coins parity with full reward sync."""
+    from app.services.games_service import (
+        get_student_fast_adventure_totals,
+        sync_student_rewards_and_progress,
+    )
+
+    _cleanup_test_entities()
+    client = TestClient(app)
+    try:
+        sid, hdr = _register_and_token(
+            client, name="Adv Fast Scope", phone=TEST_PHONES[0], class_level=6
+        )
+
+        # Complete Round 1 so the student has XP and coins to check parity
+        ans_r1 = _correct_answers_for_round(1, 6)
+        sub_r1 = client.post(
+            "/api/v1/student/adventure/rounds/1/submit",
+            headers=hdr,
+            json={"answers": ans_r1, "time_spent_seconds": 12},
+        )
+        assert sub_r1.status_code == 200, sub_r1.text
+
+        res_init = client.get("/api/v1/student/adventure/map?scope=initial", headers=hdr)
+        assert res_init.status_code == 200, res_init.text
+        body_init = res_init.json()
+        assert len(body_init["worlds"]) == 10
+        assert 1 <= len(body_init["rounds"]) <= 20
+        assert all(1 <= int(r["world_number"]) <= 2 for r in body_init["rounds"])
+        assert body_init["milestones"] == []
+        assert body_init["badges"] == []
+
+        res_full = client.get("/api/v1/student/adventure/map?scope=full", headers=hdr)
+        assert res_full.status_code == 200, res_full.text
+        body_full = res_full.json()
+        assert len(body_full["worlds"]) == 10
+        assert len(body_full["rounds"]) == 100
+        assert len(body_full["milestones"]) > 0
+        assert len(body_full["badges"]) > 0
+        assert body_init["total_xp"] == body_full["total_xp"]
+        assert body_init["coins_balance"] == body_full["coins_balance"]
+        assert body_init["completed_rounds_count"] == body_full["completed_rounds_count"]
+
+        with SessionLocal() as db:
+            fast_stats = get_student_fast_adventure_totals(db, sid)
+            summary, _, _ = sync_student_rewards_and_progress(db, sid, 6)
+            assert fast_stats["total_xp"] == summary.total_xp
+            assert fast_stats["coins_balance"] == summary.coins_balance
+    finally:
+        _cleanup_test_entities()

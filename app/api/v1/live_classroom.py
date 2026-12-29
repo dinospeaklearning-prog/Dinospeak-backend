@@ -46,6 +46,7 @@ from app.schemas.live_classroom import (
 )
 from app.services.academy_service import atomic_unlock_academy_class
 from app.services.courses_service import verify_student_course_batch_live_access
+from app.services.games_service import get_students_total_xp_batch
 from app.services.step6_service import recalculate_session_attendance, serialize_live_quiz_state
 
 IST_ZONE = ZoneInfo("Asia/Kolkata")
@@ -328,6 +329,18 @@ def _serialize_session_and_sync(
     is_cb, course_name, batch_name, batch_code, assigned_cnt, resolved_cap = _resolve_course_batch_meta(db, cls)
     resolved_label = f"{course_name} — {batch_name}" if is_cb and batch_name else f"Class {cls.class_level}"
 
+    # Authoritative real-time XP batch fetch + deterministic stable descending rank
+    xp_by_sid = get_students_total_xp_batch(db, [p.user_id for p in online_students])
+    ranked_students = sorted(
+        online_students,
+        key=lambda p: (
+            -int(xp_by_sid.get(p.user_id, 0)),
+            (p.display_name or "").strip().lower(),
+            _as_utc(p.joined_at) or now,
+            int(p.user_id),
+        ),
+    )
+
     return LiveSyncResponse(
         session=LiveSessionInfoOut(
             id=sess.id,
@@ -376,9 +389,11 @@ def _serialize_session_and_sync(
                 hand_raised=p.hand_raised,
                 mic_permitted=p.mic_permitted,
                 is_muted_by_teacher=p.is_muted_by_teacher,
+                total_xp=int(xp_by_sid.get(p.user_id, 0)),
+                rank=idx,
                 joined_at=p.joined_at,
             )
-            for p in online_students
+            for idx, p in enumerate(ranked_students, start=1)
         ],
         messages=[
             LiveChatMessageOut(
@@ -602,6 +617,22 @@ def teacher_live_class_roster(
     joined_cnt = 0
     left_cnt = 0
     not_joined_cnt = 0
+    xp_by_sid = get_students_total_xp_batch(db, [s.id for s in assigned_students])
+
+    # Determine stable rank order among connected students first
+    connected_ids_sorted = sorted(
+        [
+            stu.id
+            for stu in assigned_students
+            if (part_by_uid.get(stu.id) and part_by_uid[stu.id].is_online and not part_by_uid[stu.id].is_removed)
+        ],
+        key=lambda sid: (
+            -int(xp_by_sid.get(sid, 0)),
+            next((s.full_name.strip().lower() for s in assigned_students if s.id == sid), ""),
+            int(sid),
+        ),
+    )
+    rank_by_sid = {sid: idx for idx, sid in enumerate(connected_ids_sorted, start=1)}
 
     for stu in assigned_students:
         p = part_by_uid.get(stu.id)
@@ -628,11 +659,22 @@ def teacher_live_class_roster(
                 "hand_raised": bool(p and p.hand_raised),
                 "mic_permitted": bool(p and p.mic_permitted),
                 "is_muted_by_teacher": bool(p and p.is_muted_by_teacher),
+                "total_xp": int(xp_by_sid.get(stu.id, 0)),
+                "rank": rank_by_sid.get(stu.id),
                 "joined_at": (p.joined_at if p else (att.joined_at if att else None)),
                 "left_at": (p.left_at if p else (att.left_at if att else None)),
                 "connected_seconds": int((p.total_connected_seconds if p else (att.connected_seconds if att else 0)) or 0),
             }
         )
+
+    roster.sort(
+        key=lambda item: (
+            0 if item["status"] == "connected" else 1 if item["status"] == "left" else 2,
+            -int(item["total_xp"]),
+            str(item["student_name"]).strip().lower(),
+            int(item["student_id"]),
+        )
+    )
 
     course = db.get(Course, cls.course_id) if getattr(cls, "course_id", None) else None
     batch = db.get(CourseBatch, cls.batch_id) if getattr(cls, "batch_id", None) else None

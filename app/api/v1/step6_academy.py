@@ -25,6 +25,7 @@ from app.models.academy import (
     AcademyLiveSession,
     AcademyMediaBlob,
     AcademySubmission,
+    AcademyXpTransaction,
 )
 from app.models.courses import BatchStudentMembership, Course, CourseBatch, CourseRegistration
 from app.models.student import Student
@@ -588,10 +589,12 @@ def student_submit_live_quiz_answer(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Live session is not active.")
 
     part = db.execute(
-        select(AcademyLiveParticipant).where(
+        select(AcademyLiveParticipant)
+        .where(
             AcademyLiveParticipant.session_id == sess.id,
             AcademyLiveParticipant.peer_id == f"student_{sid}",
         )
+        .with_for_update()
     ).scalar_one_or_none()
     if part is None or part.is_removed:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Join the live class before submitting answers.")
@@ -646,6 +649,26 @@ def student_submit_live_quiz_answer(
             response_ms=resp_ms,
         )
     )
+    if is_correct and pts > 0:
+        tx_desc = f"Live quiz #{lq.id} Q{payload.question_index + 1} correct answer"
+        existing_tx = db.execute(
+            select(AcademyXpTransaction.id).where(
+                AcademyXpTransaction.student_id == sid,
+                AcademyXpTransaction.class_id == class_id,
+                AcademyXpTransaction.tx_type == "reward",
+                AcademyXpTransaction.description == tx_desc,
+            )
+        ).scalar_one_or_none()
+        if existing_tx is None:
+            db.add(
+                AcademyXpTransaction(
+                    student_id=sid,
+                    class_id=class_id,
+                    tx_type="reward",
+                    amount=pts,
+                    description=tx_desc,
+                )
+            )
     db.commit()
     return serialize_live_quiz_state(
         db,

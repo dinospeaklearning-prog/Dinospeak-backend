@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 import re
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, literal, select, union_all
 from sqlalchemy.orm import Session
 
 from app.models.academy import AcademyXpTransaction
@@ -1528,3 +1528,224 @@ def sync_student_rewards_and_progress(
         activities=activities,
     )
     return summary, badge_out_list, newly_unlocked_out
+
+
+def get_students_total_xp_batch(db: Session, student_ids: list[int]) -> dict[int, int]:
+    """
+    Compute exact authoritative total earned XP for a batch of students in ONE grouped SQL query,
+    matching sync_student_rewards_and_progress totals cleanly without N+1 DB round trips.
+    """
+    unique_ids = sorted({int(s) for s in student_ids if s is not None})
+    if not unique_ids:
+        return {}
+
+    sources = union_all(
+        select(
+            GameAttempt.student_id.label("sid"),
+            func.coalesce(GameAttempt.points_earned, 0).label("xp"),
+        ).where(GameAttempt.student_id.in_(unique_ids)),
+        select(
+            StudentQuizAttempt.student_id.label("sid"),
+            (func.coalesce(StudentQuizAttempt.stars_earned, 0) * 10).label("xp"),
+        ).where(StudentQuizAttempt.student_id.in_(unique_ids)),
+        select(
+            SpeakingAttempt.student_id.label("sid"),
+            (func.coalesce(SpeakingAttempt.stars_earned, 0) * 10).label("xp"),
+        ).where(SpeakingAttempt.student_id.in_(unique_ids)),
+        select(
+            StudentReward.student_id.label("sid"),
+            func.coalesce(Reward.points_value, 0).label("xp"),
+        )
+        .join(Reward, StudentReward.reward_id == Reward.id)
+        .where(StudentReward.student_id.in_(unique_ids), Reward.is_active.is_(True)),
+        select(
+            StudentAdventureRoundRecord.student_id.label("sid"),
+            func.coalesce(StudentAdventureRoundRecord.xp_awarded, 0).label("xp"),
+        ).where(StudentAdventureRoundRecord.student_id.in_(unique_ids)),
+        select(
+            StudentAdventureMilestone.student_id.label("sid"),
+            func.coalesce(StudentAdventureMilestone.xp_awarded, 0).label("xp"),
+        ).where(StudentAdventureMilestone.student_id.in_(unique_ids)),
+        select(
+            StudentModuleRoundRecord.student_id.label("sid"),
+            func.coalesce(StudentModuleRoundRecord.xp_awarded, 0).label("xp"),
+        ).where(StudentModuleRoundRecord.student_id.in_(unique_ids)),
+        select(
+            FunStudentArtwork.student_id.label("sid"),
+            func.coalesce(FunStudentArtwork.xp_awarded, 0).label("xp"),
+        ).where(FunStudentArtwork.student_id.in_(unique_ids)),
+        select(
+            FunStudentDrawingProgress.student_id.label("sid"),
+            func.coalesce(FunStudentDrawingProgress.xp_awarded, 0).label("xp"),
+        ).where(FunStudentDrawingProgress.student_id.in_(unique_ids)),
+        select(
+            FunStudentLessonProgress.student_id.label("sid"),
+            func.coalesce(FunStudentLessonProgress.xp_awarded, 0).label("xp"),
+        ).where(FunStudentLessonProgress.student_id.in_(unique_ids)),
+        select(
+            FunStudentTracingProgress.student_id.label("sid"),
+            func.coalesce(FunStudentTracingProgress.xp_awarded, 0).label("xp"),
+        ).where(FunStudentTracingProgress.student_id.in_(unique_ids)),
+        select(
+            FunStudentStoryProgress.student_id.label("sid"),
+            func.coalesce(FunStudentStoryProgress.xp_awarded, 0).label("xp"),
+        ).where(FunStudentStoryProgress.student_id.in_(unique_ids)),
+        select(
+            FunStudentRhymeProgress.student_id.label("sid"),
+            func.coalesce(FunStudentRhymeProgress.xp_awarded, 0).label("xp"),
+        ).where(FunStudentRhymeProgress.student_id.in_(unique_ids)),
+        select(
+            AcademyXpTransaction.student_id.label("sid"),
+            func.coalesce(AcademyXpTransaction.amount, 0).label("xp"),
+        ).where(
+            AcademyXpTransaction.student_id.in_(unique_ids),
+            AcademyXpTransaction.tx_type == "reward",
+        ),
+    ).subquery()
+
+    rows = db.execute(
+        select(sources.c.sid, func.coalesce(func.sum(sources.c.xp), 0))
+        .group_by(sources.c.sid)
+    ).all()
+    out = {sid: 0 for sid in unique_ids}
+    for sid, val in rows:
+        out[int(sid)] = int(val or 0)
+    return out
+
+
+def get_student_fast_adventure_totals(db: Session, student_id: int) -> dict[str, Any]:
+    """
+    Single-round-trip scalar-subquery aggregate for Adventure World map rendering.
+    Avoids row locking and 20+ sequential queries on read-only map loads.
+    """
+    row = db.execute(
+        select(
+            select(func.coalesce(func.sum(GameAttempt.points_earned), 0))
+            .where(GameAttempt.student_id == student_id)
+            .scalar_subquery()
+            .label("game_points"),
+            select(func.coalesce(func.sum(GameAttempt.stars_earned), 0))
+            .where(GameAttempt.student_id == student_id)
+            .scalar_subquery()
+            .label("game_stars"),
+            select(func.coalesce(func.sum(StudentQuizAttempt.stars_earned), 0))
+            .where(StudentQuizAttempt.student_id == student_id)
+            .scalar_subquery()
+            .label("quiz_stars"),
+            select(func.coalesce(func.sum(SpeakingAttempt.stars_earned), 0))
+            .where(SpeakingAttempt.student_id == student_id)
+            .scalar_subquery()
+            .label("speaking_stars"),
+            select(func.count(SpeakingAttempt.id))
+            .where(SpeakingAttempt.student_id == student_id)
+            .scalar_subquery()
+            .label("speaking_count"),
+            select(func.coalesce(func.sum(Reward.points_value), 0))
+            .select_from(StudentReward)
+            .join(Reward, StudentReward.reward_id == Reward.id)
+            .where(StudentReward.student_id == student_id, Reward.is_active.is_(True))
+            .scalar_subquery()
+            .label("badge_points"),
+            select(func.coalesce(func.sum(StudentAdventureRoundRecord.xp_awarded), 0))
+            .where(StudentAdventureRoundRecord.student_id == student_id)
+            .scalar_subquery()
+            .label("adv_xp"),
+            select(func.coalesce(func.sum(StudentAdventureRoundRecord.points_awarded), 0))
+            .where(StudentAdventureRoundRecord.student_id == student_id)
+            .scalar_subquery()
+            .label("adv_points"),
+            select(func.coalesce(func.sum(StudentAdventureRoundRecord.best_stars), 0))
+            .where(StudentAdventureRoundRecord.student_id == student_id)
+            .scalar_subquery()
+            .label("adv_stars"),
+            select(func.coalesce(func.sum(StudentAdventureMilestone.xp_awarded), 0))
+            .where(StudentAdventureMilestone.student_id == student_id)
+            .scalar_subquery()
+            .label("ms_xp"),
+            select(func.coalesce(func.sum(StudentAdventureMilestone.points_awarded), 0))
+            .where(StudentAdventureMilestone.student_id == student_id)
+            .scalar_subquery()
+            .label("ms_points"),
+            select(func.coalesce(func.sum(StudentAdventureMilestone.stars_awarded), 0))
+            .where(StudentAdventureMilestone.student_id == student_id)
+            .scalar_subquery()
+            .label("ms_stars"),
+            select(func.coalesce(func.sum(StudentModuleRoundRecord.xp_awarded), 0))
+            .where(StudentModuleRoundRecord.student_id == student_id)
+            .scalar_subquery()
+            .label("mod_xp"),
+            select(func.coalesce(func.sum(StudentModuleRoundRecord.coins_awarded), 0))
+            .where(StudentModuleRoundRecord.student_id == student_id)
+            .scalar_subquery()
+            .label("mod_coins"),
+            select(func.coalesce(func.sum(StudentModuleRoundRecord.stars_earned), 0))
+            .where(StudentModuleRoundRecord.student_id == student_id)
+            .scalar_subquery()
+            .label("mod_stars"),
+            select(
+                func.coalesce(
+                    (select(func.coalesce(func.sum(FunStudentArtwork.xp_awarded), 0)).where(FunStudentArtwork.student_id == student_id).scalar_subquery())
+                    + (select(func.coalesce(func.sum(FunStudentDrawingProgress.xp_awarded), 0)).where(FunStudentDrawingProgress.student_id == student_id).scalar_subquery())
+                    + (select(func.coalesce(func.sum(FunStudentLessonProgress.xp_awarded), 0)).where(FunStudentLessonProgress.student_id == student_id).scalar_subquery())
+                    + (select(func.coalesce(func.sum(FunStudentTracingProgress.xp_awarded), 0)).where(FunStudentTracingProgress.student_id == student_id).scalar_subquery())
+                    + (select(func.coalesce(func.sum(FunStudentStoryProgress.xp_awarded), 0)).where(FunStudentStoryProgress.student_id == student_id).scalar_subquery())
+                    + (select(func.coalesce(func.sum(FunStudentRhymeProgress.xp_awarded), 0)).where(FunStudentRhymeProgress.student_id == student_id).scalar_subquery()),
+                    0,
+                )
+            )
+            .scalar_subquery()
+            .label("fun_xp"),
+            select(
+                func.coalesce(
+                    (select(func.coalesce(func.sum(FunStudentArtwork.coins_awarded), 0)).where(FunStudentArtwork.student_id == student_id).scalar_subquery())
+                    + (select(func.coalesce(func.sum(FunStudentDrawingProgress.coins_awarded), 0)).where(FunStudentDrawingProgress.student_id == student_id).scalar_subquery())
+                    + (select(func.coalesce(func.sum(FunStudentLessonProgress.coins_awarded), 0)).where(FunStudentLessonProgress.student_id == student_id).scalar_subquery())
+                    + (select(func.coalesce(func.sum(FunStudentTracingProgress.coins_awarded), 0)).where(FunStudentTracingProgress.student_id == student_id).scalar_subquery())
+                    + (select(func.coalesce(func.sum(FunStudentStoryProgress.coins_awarded), 0)).where(FunStudentStoryProgress.student_id == student_id).scalar_subquery())
+                    + (select(func.coalesce(func.sum(FunStudentRhymeProgress.coins_awarded), 0)).where(FunStudentRhymeProgress.student_id == student_id).scalar_subquery()),
+                    0,
+                )
+            )
+            .scalar_subquery()
+            .label("fun_coins"),
+            select(func.coalesce(func.sum(AcademyXpTransaction.amount), 0))
+            .where(AcademyXpTransaction.student_id == student_id, AcademyXpTransaction.tx_type == "reward")
+            .scalar_subquery()
+            .label("acad_reward_xp"),
+            select(func.coalesce(func.sum(StudentShopItem.coins_spent), 0))
+            .where(StudentShopItem.student_id == student_id)
+            .scalar_subquery()
+            .label("spent_coins"),
+        )
+    ).one()
+
+    base_xp = (
+        int(row.game_points or 0)
+        + (int(row.quiz_stars or 0) * 10)
+        + (int(row.speaking_stars or 0) * 10)
+        + int(row.badge_points or 0)
+    )
+    adv_xp = int(row.adv_xp or 0) + int(row.ms_xp or 0)
+    adv_points = int(row.adv_points or 0) + int(row.ms_points or 0)
+    total_xp = base_xp + adv_xp + int(row.mod_xp or 0) + int(row.fun_xp or 0) + int(row.acad_reward_xp or 0)
+    coins_balance = max(
+        0,
+        base_xp + adv_points + int(row.mod_coins or 0) + int(row.fun_coins or 0) - int(row.spent_coins or 0),
+    )
+    total_stars = (
+        int(row.quiz_stars or 0)
+        + int(row.speaking_stars or 0)
+        + int(row.game_stars or 0)
+        + int(row.adv_stars or 0)
+        + int(row.ms_stars or 0)
+        + int(row.mod_stars or 0)
+    )
+    level, level_title, _, _ = _level_info(total_xp)
+    return {
+        "total_xp": total_xp,
+        "coins_balance": coins_balance,
+        "total_stars": total_stars,
+        "level": level,
+        "level_title": level_title,
+        "speaking_count": int(row.speaking_count or 0),
+    }

@@ -456,9 +456,9 @@ def test_step6_complete_workflow() -> None:
             assert lb[0]["student_id"] == stu1_id and lb[0]["rank"] == 1 and lb[0]["points_earned"] == 25
             assert lb[1]["student_id"] == stu2_id and lb[1]["rank"] == 2 and lb[1]["points_earned"] == 0
 
-            # XP & Coins STRICTLY isolated from Live Quiz points
+            # Correct live quiz answers award live XP for real-time class ranking, while Coins stay isolated
             dash_after = client.get("/api/v1/student/academy/landing", headers=stu1_hdr)
-            assert dash_after.json()["available_xp"] == xp_before
+            assert dash_after.json()["available_xp"] == xp_before + 25
             assert dash_after.json()["coins_balance"] == coins_before
 
             # 5. End Live Class -> Attendance & Completion Results & Teacher/Admin Reports

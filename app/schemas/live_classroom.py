@@ -15,6 +15,8 @@ class LiveParticipantOut(BaseModel):
     hand_raised: bool = False
     mic_permitted: bool = False
     is_muted_by_teacher: bool = False
+    total_xp: int = 0
+    rank: int = 1
     joined_at: datetime
 
 
