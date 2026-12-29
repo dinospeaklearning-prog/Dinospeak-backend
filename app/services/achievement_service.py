@@ -55,6 +55,21 @@ MEANINGFUL_SPECIAL_BADGE_CODES: frozenset[str] = frozenset(
     }
 )
 
+BADGE_TEMPLATE_KEYS: dict[str, str] = {
+    "WORD_WIZARD": "badge_word_wizard",
+    "VOCAB_CHAMP": "badge_word_wizard",
+    "GRAMMAR_GUARDIAN": "badge_word_wizard",
+    "SENTENCE_ARCHITECT": "badge_word_wizard",
+    "QUIZ_EXPLORER": "badge_shield",
+    "DINO_ALL_ROUNDER": "badge_shield",
+    "VOICE_EXPLORER": "badge_speaking",
+    "PRONUNCIATION_CHAMP": "badge_speaking",
+    "LISTENING_HERO": "badge_listening",
+    "PERFECT_SCORE": "badge_perfect_trophy",
+    "DINO_EXPLORER": "world_forest",
+    "DINO_WORLD_CHAMPION": "ultimate_champion",
+}
+
 BADGE_TAMIL_TITLES: dict[str, tuple[str, str]] = {
     "WORD_WIZARD": ("சொல் மந்திரவாதி", "சொல் புதிர் விளையாட்டில் 80%+ மதிப்பெண் பெற்றீர்!"),
     "VOCAB_CHAMP": ("சொற்களஞ்சிய ஆய்வாளர்", "சொல் பொருத்தம் பயிற்சியில் 80%+ மதிப்பெண் பெற்றீர்!"),
@@ -222,11 +237,17 @@ def _compute_student_streak_days(db: Session, student_id: int) -> int:
     return streak
 
 
-def sync_student_achievements(db: Session, student_id: int) -> tuple[list[StudentAchievement], list[StudentAchievement]]:
+def sync_student_achievements(
+    db: Session,
+    student_id: int,
+    *,
+    mark_historical_celebrated: bool = False,
+) -> tuple[list[StudentAchievement], list[StudentAchievement]]:
     """
     Evaluate all 9 DinoSpeak achievement categories from authoritative PostgreSQL records,
     insert any missing achievements idempotently (no duplicates, no extra rewards),
-    and return (all_achievements_desc, newly_unlocked).
+    refresh metadata/templates on legacy rows safely, prevent login popup storms for
+    historical achievements, and return (all_achievements_desc, newly_unlocked).
     """
     student = db.get(Student, student_id)
     if student is None:
@@ -237,6 +258,7 @@ def sync_student_achievements(db: Session, student_id: int) -> tuple[list[Studen
             select(StudentAchievement).where(StudentAchievement.student_id == student_id)
         ).scalars().all()
     )
+    had_zero_rows = len(existing_rows) == 0
     existing_by_key: dict[str, StudentAchievement] = {r.achievement_key: r for r in existing_rows}
     candidates: list[dict[str, Any]] = []
 
@@ -334,7 +356,17 @@ def sync_student_achievements(db: Session, student_id: int) -> tuple[list[Studen
             rank_entry = next((item for item in leaderboard if item.student_id == student_id), None)
             if rank_entry is not None and rank_entry.rank in (1, 2, 3):
                 rank = rank_entry.rank
-                rank_ord_en = {1: "1st Place • Gold Winner", 2: "2nd Place • Silver Winner", 3: "3rd Place • Bronze Winner"}[rank]
+                rank_title_en = {
+                    1: "1st Place Quiz Champion",
+                    2: "2nd Place Quiz Winner",
+                    3: "3rd Place Quiz Achiever",
+                }[rank]
+                rank_title_ta = {
+                    1: "முதல் இடம் • வினாடி சாம்பியன்",
+                    2: "இரண்டாம் இடம் • வெற்றியாளர்",
+                    3: "மூன்றாம் இடம் • சாதனையாளர்",
+                }[rank]
+                rank_ord_en = {1: "1st Place • Gold Medal", 2: "2nd Place • Silver Medal", 3: "3rd Place • Bronze Medal"}[rank]
                 rank_ord_ta = {1: "முதல் இடம் • தங்கப் பதக்கம்", 2: "இரண்டாம் இடம் • வெள்ளிப் பதக்கம்", 3: "மூன்றாம் இடம் • வெண்கலப் பதக்கம்"}[rank]
                 score_pct = round((rank_entry.correct_answers / max(1, total_q)) * 100)
                 candidates.append(
@@ -342,8 +374,8 @@ def sync_student_achievements(db: Session, student_id: int) -> tuple[list[Studen
                         "achievement_key": f"live_quiz_rank:{lq.id}",
                         "category": "live_quiz_top_three",
                         "template_key": f"quiz_rank_{rank}",
-                        "title_en": "Live Class Top Performer",
-                        "title_ta": "நேரலை வகுப்பு சிறந்த வெற்றியாளர்",
+                        "title_en": rank_title_en,
+                        "title_ta": rank_title_ta,
                         "subtitle_en": f"{c_name_en} • {lq.title}",
                         "subtitle_ta": f"{c_name_ta} • {lq.title}",
                         "description_en": f"{rank_ord_en} • {rank_entry.correct_answers}/{total_q} ({score_pct}%)",
@@ -377,15 +409,16 @@ def sync_student_achievements(db: Session, student_id: int) -> tuple[list[Studen
         ta_pair = BADGE_TAMIL_TITLES.get(reward_obj.code)
         b_ta_title = ta_pair[0] if ta_pair else reward_obj.title
         b_ta_desc = ta_pair[1] if ta_pair else reward_obj.description
+        tpl_key = BADGE_TEMPLATE_KEYS.get(reward_obj.code, "badge_shield")
         candidates.append(
             {
                 "achievement_key": f"badge:{reward_obj.code}",
                 "category": "special_badge",
-                "template_key": "badge_shield",
-                "title_en": "Achievement Unlocked",
-                "title_ta": "சிறப்புப் பதக்கம் திறக்கப்பட்டது",
-                "subtitle_en": reward_obj.title,
-                "subtitle_ta": b_ta_title,
+                "template_key": tpl_key,
+                "title_en": reward_obj.title,
+                "title_ta": b_ta_title,
+                "subtitle_en": "Special Skill Badge",
+                "subtitle_ta": "சிறப்புத் திறன் பதக்கம்",
                 "description_en": reward_obj.description,
                 "description_ta": b_ta_desc,
                 "congrats_en": "Way to Go!",
@@ -410,10 +443,10 @@ def sync_student_achievements(db: Session, student_id: int) -> tuple[list[Studen
                     "achievement_key": f"streak:{milestone_day}",
                     "category": "streak_milestone",
                     "template_key": f"streak_{milestone_day}",
-                    "title_en": "Learning Streak Champion",
-                    "title_ta": "தொடர் கற்றல் சாம்பியன்",
-                    "subtitle_en": f"{milestone_day} Days Streak Champion Badge",
-                    "subtitle_ta": f"{milestone_day} நாட்கள் தொடர் கற்றல் பதக்கம்",
+                    "title_en": f"{milestone_day}-Day Streak Champion",
+                    "title_ta": f"{milestone_day}-நாள் தொடர் கற்றல் சாம்பியன்",
+                    "subtitle_en": f"Consecutive Daily Learning Milestone",
+                    "subtitle_ta": f"தொடர் தினசரி கற்றல் மைல்கல்",
                     "description_en": f"{milestone_day} Days — Learning Streak",
                     "description_ta": f"{milestone_day} நாட்கள் — தொடர் கற்றல்",
                     "congrats_en": "Keep Learning!",
@@ -476,10 +509,10 @@ def sync_student_achievements(db: Session, student_id: int) -> tuple[list[Studen
                     "achievement_key": f"world_complete:{w_num}",
                     "category": "world_complete",
                     "template_key": f"world_{w_theme}",
-                    "title_en": "World Conqueror",
-                    "title_ta": "உலக வெற்றியாளர்",
-                    "subtitle_en": f"World {w_num}: {w_name}",
-                    "subtitle_ta": f"உலகம் {w_num}: {w_ta}",
+                    "title_en": f"{w_name} Conqueror",
+                    "title_ta": f"{w_ta} வெற்றியாளர்",
+                    "subtitle_en": f"Adventure World {w_num} Completed",
+                    "subtitle_ta": f"சாகச உலகம் {w_num} நிறைவு",
                     "description_en": f"{total_w_rounds}/{total_w_rounds} Rounds • {world_stars} Stars Earned",
                     "description_ta": f"{total_w_rounds}/{total_w_rounds} சுற்றுகள் • {world_stars} நட்சத்திரங்கள்",
                     "congrats_en": "World Conquered!",
@@ -580,10 +613,10 @@ def sync_student_achievements(db: Session, student_id: int) -> tuple[list[Studen
                     "achievement_key": f"module_master:{m_key}",
                     "category": "module_master",
                     "template_key": f"module_{m_key}",
-                    "title_en": "Module Master",
-                    "title_ta": "பயிற்சித் தொகுதி நிபுணர்",
-                    "subtitle_en": mod_title_en,
-                    "subtitle_ta": mod_title_ta,
+                    "title_en": f"{mod_title_en} Master",
+                    "title_ta": f"{mod_title_ta} நிபுணர்",
+                    "subtitle_en": "Learning Module Completed",
+                    "subtitle_ta": "கற்றல் தொகுதி நிறைவடைந்தது",
                     "description_en": f"{len(done_nums)}/{len(pub_set)} Rounds Completed",
                     "description_ta": f"{len(done_nums)}/{len(pub_set)} சுற்றுகள் முடிந்தது",
                     "congrats_en": "Mastery Achieved!",
@@ -649,10 +682,10 @@ def sync_student_achievements(db: Session, student_id: int) -> tuple[list[Studen
                 "achievement_key": f"course_complete:{course.id}:{batch.id}",
                 "category": "course_complete",
                 "template_key": f"course_{prop_key}",
-                "title_en": "Course Achiever",
-                "title_ta": "பாடநெறி வெற்றியாளர்",
-                "subtitle_en": c_name_en,
-                "subtitle_ta": c_name_ta,
+                "title_en": f"{c_name_en} Achiever",
+                "title_ta": f"{c_name_ta} வெற்றியாளர்",
+                "subtitle_en": "Verified Course Graduation",
+                "subtitle_ta": "அங்கீகரிக்கப்பட்ட பாடநெறி நிறைவு",
                 "description_en": f"Course Completed • {batch.batch_name}",
                 "description_ta": f"பாடநெறி நிறைவடைந்தது • {batch.batch_name}",
                 "congrats_en": "Proud Graduate!",
@@ -684,12 +717,12 @@ def sync_student_achievements(db: Session, student_id: int) -> tuple[list[Studen
                     "achievement_key": f"level_milestone:{milestone_lvl}",
                     "category": "level_milestone",
                     "template_key": "level_legend",
-                    "title_en": "Dino Legend",
-                    "title_ta": "டினோ சகாப்தம்",
-                    "subtitle_en": f"Level {milestone_lvl} • {lvl_title}",
+                    "title_en": f"Level {milestone_lvl} Dino Legend",
+                    "title_ta": f"நிலை {milestone_lvl} டினோ சகாப்தம்",
+                    "subtitle_en": lvl_title,
                     "subtitle_ta": f"நிலை {milestone_lvl} • {lvl_title}",
-                    "description_en": f"Reached Level {milestone_lvl} Milestone",
-                    "description_ta": f"நிலை {milestone_lvl} மைல்கல்லை எட்டியது",
+                    "description_en": f"Reached Level {milestone_lvl} • {lvl_title}",
+                    "description_ta": f"நிலை {milestone_lvl} மைல்கல் • {lvl_title}",
                     "congrats_en": "Legendary Progress!",
                     "congrats_ta": "சிறப்பான முன்னேற்றம்!",
                     "source_type": "level_system",
@@ -704,17 +737,43 @@ def sync_student_achievements(db: Session, student_id: int) -> tuple[list[Studen
             )
 
     newly_unlocked: list[StudentAchievement] = []
+    mutated = False
+    stale_cutoff = now_utc - timedelta(minutes=3)
+
     for cand in candidates:
         akey = cand["achievement_key"]
-        if akey in existing_by_key:
+        existing = existing_by_key.get(akey)
+        if existing is not None:
+            # Refresh upgraded titles & achievement-specific template keys on previously synced rows
+            if (
+                existing.template_key != cand["template_key"]
+                or existing.title_en != cand["title_en"]
+                or existing.subtitle_en != cand["subtitle_en"]
+            ):
+                existing.template_key = cand["template_key"]
+                existing.title_en = cand["title_en"]
+                existing.title_ta = cand["title_ta"]
+                existing.subtitle_en = cand["subtitle_en"]
+                existing.subtitle_ta = cand["subtitle_ta"]
+                mutated = True
+            # Prevent old historical backlog popups from firing consecutively on passive GET
+            if mark_historical_celebrated and existing.celebrated_at is None and _as_utc(existing.achieved_at) < stale_cutoff:
+                existing.celebrated_at = now_utc
+                mutated = True
             continue
-        row = StudentAchievement(student_id=student_id, **cand)
+
+        row_kwargs = dict(cand)
+        if mark_historical_celebrated and (had_zero_rows or _as_utc(cand["achieved_at"]) < stale_cutoff):
+            row_kwargs["celebrated_at"] = now_utc
+        row = StudentAchievement(student_id=student_id, **row_kwargs)
         db.add(row)
         db.flush()
         existing_by_key[akey] = row
-        newly_unlocked.append(row)
+        if row.celebrated_at is None:
+            newly_unlocked.append(row)
+        mutated = True
 
-    if newly_unlocked:
+    if mutated:
         db.commit()
         for item in newly_unlocked:
             db.refresh(item)
@@ -727,3 +786,21 @@ def sync_student_achievements(db: Session, student_id: int) -> tuple[list[Studen
         ).scalars().all()
     )
     return all_rows, newly_unlocked
+
+
+def acknowledge_all_pending_celebrations(db: Session, student_id: int) -> int:
+    now = datetime.now(timezone.utc)
+    pending = list(
+        db.execute(
+            select(StudentAchievement).where(
+                StudentAchievement.student_id == student_id,
+                StudentAchievement.celebrated_at.is_(None),
+            )
+        ).scalars().all()
+    )
+    if not pending:
+        return 0
+    for item in pending:
+        item.celebrated_at = now
+    db.commit()
+    return len(pending)

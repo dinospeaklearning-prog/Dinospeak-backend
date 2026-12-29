@@ -395,13 +395,23 @@ def test_all_nine_achievement_categories_eligibility_dedup_and_privacy():
         assert "level_milestone:5" in by_key
         assert "level_milestone:6" not in by_key
 
-        # Verify Completed Course unlocked Abacus, Active Course Chess did NOT unlock!
+        # Verify Course Achiever & Reading Master & Ultimate Champion
         assert f"course_complete:{course_done.id}:{batch_done.id}" in by_key
         assert f"course_complete:{course_active.id}:{batch_active.id}" not in by_key
         assert by_key[f"course_complete:{course_done.id}:{batch_done.id}"]["template_key"] == "course_abacus"
+        assert "Abacus Mastery" in by_key[f"course_complete:{course_done.id}:{batch_done.id}"]["title_en"]
 
-        # Verify Reading Module Master has module_reading template
         assert by_key["module_master:reading"]["template_key"] == "module_reading"
+        assert "Reading Practice" in by_key["module_master:reading"]["title_en"]
+
+        # Verify distinct Dino illustrations across badges (NEVER all Royal Crown!)
+        assert by_key["badge:WORD_WIZARD"]["template_key"] == "badge_word_wizard"
+        assert by_key["badge:WORD_WIZARD"]["title_en"] == "Word Wizard"
+        assert by_key["badge:PERFECT_SCORE"]["template_key"] == "badge_perfect_trophy"
+        assert by_key["level_milestone:5"]["template_key"] == "level_legend"
+
+        # Verify passive GET never dumps a multi-popup cascade (at most 1 queued popup)
+        assert len(data1["uncelebrated_queue"]) <= 1
 
         # Verify Ultimate Dino Champion (10 worlds, 100 rounds)
         assert by_key["ultimate_adventure:100"]["template_key"] == "ultimate_champion"

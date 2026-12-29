@@ -17,6 +17,7 @@ from app.schemas.achievements import (
     StudentAchievementsResponse,
 )
 from app.services.achievement_service import (
+    acknowledge_all_pending_celebrations,
     extract_first_name,
     serialize_achievement,
     sync_student_achievements,
@@ -35,9 +36,10 @@ def get_student_achievements(
     if stu is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Student not found.")
 
-    all_rows, _ = sync_student_achievements(db, sid)
+    all_rows, _ = sync_student_achievements(db, sid, mark_historical_celebrated=True)
     serialized = [serialize_achievement(r) for r in all_rows]
-    uncelebrated = [serialize_achievement(r) for r in all_rows if r.celebrated_at is None]
+    # Show at most 1 genuinely recent uncelebrated major achievement on passive fetch (never a historical stack)
+    uncelebrated = [serialize_achievement(r) for r in all_rows if r.celebrated_at is None][:1]
 
     first_name = extract_first_name(stu.full_name)
     return StudentAchievementsResponse(
@@ -56,14 +58,24 @@ def sync_student_achievements_endpoint(
     student_claims: dict[str, Any] = Depends(require_student),
 ) -> AchievementSyncResponse:
     sid = int(student_claims["student_id"])
-    all_rows, newly = sync_student_achievements(db, sid)
-    uncelebrated = [serialize_achievement(r) for r in all_rows if r.celebrated_at is None]
+    all_rows, newly = sync_student_achievements(db, sid, mark_historical_celebrated=False)
+    uncelebrated = [serialize_achievement(r) for r in all_rows if r.celebrated_at is None][:1]
     return AchievementSyncResponse(
         newly_unlocked_count=len(newly),
         newly_unlocked=[serialize_achievement(r) for r in newly],
         uncelebrated_queue=uncelebrated,
         total_count=len(all_rows),
     )
+
+
+@router.post("/celebrate-all")
+def acknowledge_all_celebrations_endpoint(
+    db: Session = Depends(get_db),
+    student_claims: dict[str, Any] = Depends(require_student),
+) -> dict[str, Any]:
+    sid = int(student_claims["student_id"])
+    acknowledged = acknowledge_all_pending_celebrations(db, sid)
+    return {"ok": True, "acknowledged_count": acknowledged}
 
 
 @router.post("/{achievement_id}/celebrate", response_model=AchievementActionResponse)
