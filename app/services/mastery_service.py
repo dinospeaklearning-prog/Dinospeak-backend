@@ -179,7 +179,7 @@ def _resolve_quiz_context(db: Session, lq: AcademyLiveQuiz) -> tuple[str, str, s
         if cls.course_id:
             course = db.get(Course, cls.course_id)
             if course is not None:
-                course_name = (course.course_name or "").strip()
+                course_name = (course.name or "").strip()
         if cls.batch_id:
             batch = db.get(CourseBatch, cls.batch_id)
             if batch is not None:

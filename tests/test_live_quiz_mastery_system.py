@@ -20,6 +20,7 @@ from app.models.academy import (
     AcademyLiveSession,
     AcademyXpTransaction,
 )
+from app.models.courses import Course, CourseBatch
 from app.models.mastery import StudentMasteryQuizRecord, StudentTrophyMilestone
 from app.models.student import Student
 from app.models.teacher import TeacherAccount, TeacherClassAssignment
@@ -58,6 +59,11 @@ def _cleanup() -> None:
             db.execute(delete(AcademyClassEntitlement).where(AcademyClassEntitlement.class_id.in_(cids)))
             db.execute(delete(TeacherClassAssignment).where(TeacherClassAssignment.academy_class_id.in_(cids)))
             db.execute(delete(AcademyClass).where(AcademyClass.id.in_(cids)))
+
+        course_ids = list(db.execute(select(Course.id).where(Course.code.like(f"{PREFIX}%"))).scalars().all())
+        if course_ids:
+            db.execute(delete(CourseBatch).where(CourseBatch.course_id.in_(course_ids)))
+            db.execute(delete(Course).where(Course.id.in_(course_ids)))
 
         t = db.execute(select(TeacherAccount).where(TeacherAccount.username == T_USER)).scalar_one_or_none()
         if t:
@@ -467,5 +473,151 @@ def test_live_quiz_mastery_and_trophy_room_e2e() -> None:
         xp_vals = [entry["total_xp"] for entry in test_roster]
         assert xp_vals == sorted(xp_vals, reverse=True)
         assert xp_vals == [50, 10]
+    finally:
+        _cleanup()
+
+
+def test_course_batch_quiz_save_and_ice_servers_e2e() -> None:
+    """Verify Course+Batch quiz Save & Ready never 500s on Course.name and /live/ice-servers works."""
+    _cleanup()
+    settings = get_settings()
+    client = TestClient(app)
+    try:
+        with SessionLocal() as db:
+            teacher = TeacherAccount(
+                username=T_USER,
+                email="mastery_teacher@example.com",
+                full_name="Mastery Teacher",
+                password_hash=hash_password("Teacher@2026!"),
+                is_active=True,
+                must_change_password=False,
+            )
+            db.add(teacher)
+            db.flush()
+
+            stu = Student(full_name="Course Batch Tester", phone_number=PHONES[0], class_level=6)
+            db.add(stu)
+            db.flush()
+
+            course = Course(
+                code=f"{PREFIX}-VEDIC",
+                name="Vedic Maths Regression",
+                tamil_name="வேத கணிதம்",
+                is_active=True,
+            )
+            db.add(course)
+            db.flush()
+
+            batch = CourseBatch(
+                course_id=course.id,
+                batch_code=f"{PREFIX}-BATCH-A",
+                batch_name="Batch Alpha",
+                teacher_id=teacher.id,
+                capacity=25,
+                status="active",
+            )
+            db.add(batch)
+            db.flush()
+
+            now = datetime.now(timezone.utc)
+            cls = AcademyClass(
+                code=f"{PREFIX}-CB-1",
+                title="Vedic Speed Session",
+                class_type="live",
+                class_level=6,
+                board="Course Batch",
+                subject="Vedic Maths Regression",
+                chapter=f"{PREFIX} CBCh1",
+                topic="Base 100 Multiply",
+                course_id=course.id,
+                batch_id=batch.id,
+                teacher_id=teacher.id,
+                teacher_name=teacher.full_name,
+                scheduled_at=now,
+                end_at=now + timedelta(minutes=45),
+                duration_minutes=45,
+                status="scheduled",
+                is_published=True,
+            )
+            db.add(cls)
+            db.flush()
+            db.add(TeacherClassAssignment(academy_class_id=cls.id, teacher_id=teacher.id, assigned_by_admin="pytest"))
+            db.commit()
+
+            t_tok, _ = create_teacher_session_token(db, teacher, settings, remember_me=True)
+            s_tok, _ = create_student_access_token(
+                student_id=stu.id, class_level=stu.class_level, full_name=stu.full_name, settings=settings
+            )
+            cls_id = cls.id
+
+        t_hdr = {"Authorization": f"Bearer {t_tok}"}
+        s_hdr = {"Authorization": f"Bearer {s_tok}"}
+
+        # 1. Verify /api/v1/live/ice-servers requires auth & returns safe STUN/TURN config
+        assert client.get("/api/v1/live/ice-servers").status_code == 401
+        r_ice_t = client.get("/api/v1/live/ice-servers", headers=t_hdr)
+        assert r_ice_t.status_code == 200
+        ice_body = r_ice_t.json()
+        assert len(ice_body["iceServers"]) >= 1
+        assert "has_turn" in ice_body
+        r_ice_s = client.get("/api/v1/live/ice-servers", headers=s_hdr)
+        assert r_ice_s.status_code == 200
+
+        # 2. Save & Ready quiz on Course+Batch class (regression check for Course.name vs Course.course_name)
+        r_create = client.post(
+            "/api/v1/teacher/academy/assignments",
+            headers=t_hdr,
+            json={
+                "academy_class_id": cls_id,
+                "kind": "quiz",
+                "class_level": 6,
+                "board": "Course Batch",
+                "subject": "Vedic Maths Regression",
+                "topic": "Base 100 Multiply",
+                "title": "CB Speed Quiz",
+                "points_per_question": 10,
+                "time_limit_sec": 30,
+                "publish": True,
+                "questions": [
+                    {
+                        "question_en": "98 x 97 = ?",
+                        "options_en": ["9506", "9406", "9606", "9306"],
+                        "correct_index": 0,
+                        "points": 10,
+                        "time_limit_sec": 30,
+                    }
+                ],
+            },
+        )
+        assert r_create.status_code == 201
+        created = r_create.json()
+        assert created["is_published"] is True
+        assert created["course_name"] == "Vedic Maths Regression"
+        assert created["batch_name"] == "Batch Alpha"
+
+        r_list = client.get("/api/v1/teacher/academy/assignments?kind=quiz", headers=t_hdr)
+        assert r_list.status_code == 200
+        assert any(it["id"] == created["id"] and it["course_name"] == "Vedic Maths Regression" for it in r_list.json())
+
+        r_avail = client.get(f"/api/v1/teacher/live/{cls_id}/quiz/available", headers=t_hdr)
+        assert r_avail.status_code == 200
+        avail = r_avail.json()
+        assert len(avail) == 1
+        assert avail[0]["id"] == created["id"]
+
+        # 3. Teacher starts live class & successfully launches the saved quiz
+        r_start = client.post(
+            f"/api/v1/teacher/live/{cls_id}/start",
+            headers=t_hdr,
+            json={"camera_active": False, "mic_active": True},
+        )
+        assert r_start.status_code == 200
+        r_launch = client.post(
+            f"/api/v1/teacher/live/{cls_id}/quiz/launch",
+            headers=t_hdr,
+            json={"assignment_id": created["id"], "auto_start_first": True},
+        )
+        assert r_launch.status_code == 200
+        assert r_launch.json()["status"] == "active"
     finally:
         _cleanup()

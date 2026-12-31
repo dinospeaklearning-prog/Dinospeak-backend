@@ -1,15 +1,18 @@
 """Step 5 Live Classroom APIs: Vercel-safe PostgreSQL signaling, WebRTC coordinator, chat, raise-hand & Admin monitoring."""
 
 from datetime import datetime, timedelta, timezone
+import json
 import time
 from typing import Any
+import urllib.request
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from app.core.security import require_admin, require_student, require_teacher
+from app.core.config import Settings, get_settings
+from app.core.security import decode_verified_token, require_admin, require_student, require_teacher
 from app.db.session import get_db
 from app.models.academy import (
     AcademyClass,
@@ -47,6 +50,7 @@ from app.schemas.live_classroom import (
 from app.services.academy_service import atomic_unlock_academy_class
 from app.services.courses_service import verify_student_course_batch_live_access
 from app.services.games_service import get_students_total_xp_batch
+from app.services.mastery_service import finalize_quiz_mastery_for_participants
 from app.services.step6_service import recalculate_session_attendance, serialize_live_quiz_state
 
 IST_ZONE = ZoneInfo("Asia/Kolkata")
@@ -58,6 +62,67 @@ TEACHER_ABANDON_TIMEOUT_SEC = 900  # 15 minutes without teacher heartbeat closes
 _CHAT_RATE_WINDOW: dict[str, list[float]] = {}
 
 router = APIRouter(tags=["live-classroom"])
+
+
+@router.get("/live/ice-servers")
+def get_live_webrtc_ice_servers(
+    authorization: str | None = Header(default=None),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    """Return validated STUN/TURN ICE server configuration without embedding TURN secrets in frontend builds."""
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
+    tok = authorization.split(" ", 1)[1].strip()
+    claims = decode_verified_token(tok, settings)
+    if claims.get("role") not in ("teacher", "student", "admin"):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Authorized role required.")
+
+    servers: list[dict[str, Any]] = [
+        {"urls": "stun:stun.l.google.com:19302"},
+        {"urls": "stun:stun1.l.google.com:19302"},
+        {"urls": "stun:stun2.l.google.com:19302"},
+        {"urls": "stun:stun.cloudflare.com:3478"},
+    ]
+    has_turn = False
+
+    raw_json = (settings.WEBRTC_ICE_SERVERS_JSON or "").strip()
+    if raw_json:
+        try:
+            parsed = json.loads(raw_json)
+            if isinstance(parsed, list):
+                for item in parsed:
+                    if isinstance(item, dict) and item.get("urls"):
+                        urls_val = item["urls"]
+                        urls_str = " ".join(urls_val) if isinstance(urls_val, list) else str(urls_val)
+                        if "turn:" in urls_str or "turns:" in urls_str:
+                            has_turn = True
+                        servers.append(item)
+        except Exception:
+            pass
+
+    if not has_turn and settings.METERED_TURN_DOMAIN and settings.METERED_TURN_API_KEY:
+        try:
+            domain = settings.METERED_TURN_DOMAIN.strip().rstrip("/")
+            url = f"https://{domain}/api/v1/turn/credentials?apiKey={settings.METERED_TURN_API_KEY.strip()}"
+            req = urllib.request.Request(url, headers={"User-Agent": "DinoSpeak-WebRTC/1.0"})
+            with urllib.request.urlopen(req, timeout=4) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                if isinstance(data, list):
+                    for item in data:
+                        if isinstance(item, dict) and item.get("urls"):
+                            urls_val = item["urls"]
+                            urls_str = " ".join(urls_val) if isinstance(urls_val, list) else str(urls_val)
+                            if "turn:" in urls_str or "turns:" in urls_str:
+                                has_turn = True
+                            servers.append(item)
+        except Exception:
+            pass
+
+    return {
+        "iceServers": servers,
+        "iceCandidatePoolSize": 4,
+        "has_turn": has_turn,
+    }
 
 
 def _as_utc(dt: datetime | None) -> datetime | None:
@@ -1032,6 +1097,7 @@ def _close_live_session_cleanly(
         lq.ended_at = now
         if lq.question_status == "active":
             lq.question_status = "ended"
+        finalize_quiz_mastery_for_participants(db, lq)
 
     # Clear noisy ICE/SDP signals for ended session and emit a clean class_ended broadcast
     db.execute(

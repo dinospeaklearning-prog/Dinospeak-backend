@@ -153,7 +153,7 @@ def _assignment_course_batch_map(db: Session, rows: list[AcademyAssignment]) -> 
     course_ids = {int(c.course_id) for c in classes if c.course_id}
     batch_ids = {int(c.batch_id) for c in classes if c.batch_id}
     courses = (
-        {c.id: c.course_name for c in db.execute(select(Course).where(Course.id.in_(course_ids))).scalars().all()}
+        {c.id: c.name for c in db.execute(select(Course).where(Course.id.in_(course_ids))).scalars().all()}
         if course_ids
         else {}
     )

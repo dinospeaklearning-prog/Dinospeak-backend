@@ -53,6 +53,10 @@ class Settings(BaseSettings):
 
     PAYMENT_ENABLED: bool = False
 
+    WEBRTC_ICE_SERVERS_JSON: str = ""
+    METERED_TURN_DOMAIN: str = ""
+    METERED_TURN_API_KEY: str = ""
+
     UPLOAD_DIR: str = str(_DEFAULT_STORAGE_ROOT / "uploads" / "pdfs")
     GENERATED_PDF_DIR: str = str(_DEFAULT_STORAGE_ROOT / "uploads" / "generated_notes")
     PUBLISHED_PDF_DIR: str = str(_DEFAULT_STORAGE_ROOT / "uploads" / "published_notes")
