@@ -303,10 +303,36 @@ def serialize_live_quiz_state(
                     self_ok = r.is_correct
                     self_pts = r.points_earned
 
+    from app.services.mastery_service import (
+        _resolve_quiz_context,
+        finalize_quiz_mastery_for_participants,
+        get_student_quiz_mastery_result,
+    )
+
+    course_name, batch_name, topic, _, _ = _resolve_quiz_context(db, lq)
+    joined_ids = {int(s) for s in (lq.joined_student_ids_json or []) if isinstance(s, (int, str)) and str(s).isdigit()}
+    resp_sids = {
+        int(sid_val)
+        for sid_val in db.execute(
+            select(AcademyLiveQuizResponse.student_id).where(AcademyLiveQuizResponse.live_quiz_id == lq.id)
+        ).scalars().all()
+    }
+    all_joined_ids = joined_ids | resp_sids
+
+    mastery_res = None
+    if lq.status == "completed" and role == "student" and student_id is not None:
+        if student_id in all_joined_ids:
+            finalize_quiz_mastery_for_participants(db, lq, extra_student_id=student_id)
+            mastery_res = get_student_quiz_mastery_result(db, student_id, lq.id, lang=lang)
+
     lb = build_live_quiz_leaderboard(db, lq)
     return LiveQuizStateOut(
         live_quiz_id=lq.id,
+        assignment_id=lq.assignment_id,
         title=lq.title,
+        topic=topic,
+        course_name=course_name,
+        batch_name=batch_name,
         status=lq.status,
         total_questions=total_q,
         current_question_index=idx,
@@ -317,6 +343,8 @@ def serialize_live_quiz_state(
         time_limit_sec=int(lq.question_duration_sec or (q_obj.get("time_limit_sec", 30) if q_obj else 30)),
         seconds_remaining=secs_rem,
         question_deadline_at=lq.question_deadline_at,
+        joined_count=len(all_joined_ids),
+        self_joined=(student_id in all_joined_ids) if student_id is not None else False,
         response_count=resp_count,
         correct_index=correct_idx,
         explanation=expl,
@@ -327,4 +355,5 @@ def serialize_live_quiz_state(
         self_total_score=self_total,
         self_correct_count=self_correct_cnt,
         leaderboard=lb,
+        mastery_result=mastery_res,
     )

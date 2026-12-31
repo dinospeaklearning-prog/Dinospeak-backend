@@ -55,6 +55,7 @@ from app.models.fun_zone import (
     FunTracingItem,
 )
 from app.models.learning import LearningTopic, StudentQuizAttempt, TopicQuizQuestion
+from app.models.mastery import StudentMasteryQuizRecord, StudentTrophyMilestone
 from app.models.module_rounds import ModuleRound, StudentModuleRoundRecord
 from app.models.payments import (
     CouponReservation,

@@ -411,6 +411,7 @@ class AcademyLiveQuiz(Base):
         Integer, ForeignKey("teacher_accounts.id", ondelete="SET NULL"), nullable=True, index=True
     )
     title: Mapped[str] = mapped_column(String(180), nullable=False)
+    topic: Mapped[str] = mapped_column(String(180), nullable=False, server_default="")
     status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="active", index=True)  # active | completed
     current_question_index: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     question_status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="idle")  # idle | active | revealed | ended
@@ -418,6 +419,7 @@ class AcademyLiveQuiz(Base):
     question_deadline_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     question_duration_sec: Mapped[int] = mapped_column(Integer, nullable=False, server_default="30")
     questions_snapshot_json: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, server_default="[]")
+    joined_student_ids_json: Mapped[list[int]] = mapped_column(JSONB, nullable=False, server_default="[]")
     launched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 

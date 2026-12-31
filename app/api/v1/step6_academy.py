@@ -49,6 +49,7 @@ from app.schemas.step6_academy import (
 )
 from app.services.academy_service import ACADEMY_THUMBS_DIR, ACADEMY_VIDEOS_DIR
 from app.services.courses_service import verify_student_course_batch_live_access
+from app.services.mastery_service import finalize_quiz_mastery_for_participants
 from app.services.step6_service import (
     build_live_quiz_leaderboard,
     compute_attendance_metrics,
@@ -108,14 +109,20 @@ def _require_assigned_teacher_class(db: Session, class_id: int, teacher_claims: 
     return teacher, cls
 
 
-def _serialize_teacher_assignment(a: AcademyAssignment, sub_count: int) -> TeacherAssignmentOut:
+def _serialize_teacher_assignment(
+    a: AcademyAssignment,
+    sub_count: int,
+    *,
+    course_name: str = "",
+    batch_name: str = "",
+) -> TeacherAssignmentOut:
     return TeacherAssignmentOut(
         id=a.id,
         academy_class_id=a.academy_class_id,
         teacher_id=a.teacher_id,
         kind=a.kind,
         class_level=a.class_level,
-        class_label=f"Class {a.class_level}",
+        class_label=f"{course_name} — {batch_name}" if course_name and batch_name else f"Class {a.class_level}",
         board=a.board or "Tamil Nadu State Board",
         subject=a.subject,
         chapter=a.chapter or "",
@@ -131,9 +138,37 @@ def _serialize_teacher_assignment(a: AcademyAssignment, sub_count: int) -> Teach
         is_published=bool(a.is_published),
         questions_count=len(a.questions_json or []),
         questions_json=list(a.questions_json or []),
+        course_name=course_name,
+        batch_name=batch_name,
         submissions_count=sub_count,
         created_at=a.created_at,
     )
+
+
+def _assignment_course_batch_map(db: Session, rows: list[AcademyAssignment]) -> dict[int, tuple[str, str]]:
+    cids = {int(r.academy_class_id) for r in rows if r.academy_class_id}
+    if not cids:
+        return {}
+    classes = list(db.execute(select(AcademyClass).where(AcademyClass.id.in_(cids))).scalars().all())
+    course_ids = {int(c.course_id) for c in classes if c.course_id}
+    batch_ids = {int(c.batch_id) for c in classes if c.batch_id}
+    courses = (
+        {c.id: c.course_name for c in db.execute(select(Course).where(Course.id.in_(course_ids))).scalars().all()}
+        if course_ids
+        else {}
+    )
+    batches = (
+        {b.id: b.batch_name for b in db.execute(select(CourseBatch).where(CourseBatch.id.in_(batch_ids))).scalars().all()}
+        if batch_ids
+        else {}
+    )
+    return {
+        c.id: (
+            str(courses.get(c.course_id, "") if c.course_id else ""),
+            str(batches.get(c.batch_id, "") if c.batch_id else ""),
+        )
+        for c in classes
+    }
 
 
 def _serialize_recording(c: AcademyClass) -> RecordingClassOut:
@@ -203,7 +238,16 @@ def teacher_list_assignments(
             .group_by(AcademySubmission.assignment_id)
         ).all()
     }
-    return [_serialize_teacher_assignment(r, sub_counts.get(r.id, 0)) for r in rows]
+    cb_map = _assignment_course_batch_map(db, rows)
+    return [
+        _serialize_teacher_assignment(
+            r,
+            sub_counts.get(r.id, 0),
+            course_name=cb_map.get(r.academy_class_id or 0, ("", ""))[0],
+            batch_name=cb_map.get(r.academy_class_id or 0, ("", ""))[1],
+        )
+        for r in rows
+    ]
 
 
 @router.post("/teacher/academy/assignments", response_model=TeacherAssignmentOut, status_code=status.HTTP_201_CREATED)
@@ -213,14 +257,16 @@ def teacher_create_assignment(
     teacher_claims: dict[str, Any] = Depends(require_teacher),
 ) -> TeacherAssignmentOut:
     teacher, eligible_levels, all_cids = _get_teacher_and_class_ids(db, teacher_claims)
-    if eligible_levels and payload.class_level not in eligible_levels:
+    linked_cls: AcademyClass | None = None
+    if payload.academy_class_id is not None:
+        if payload.academy_class_id not in all_cids:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Selected class is not assigned to you.")
+        linked_cls = db.get(AcademyClass, payload.academy_class_id)
+    elif eligible_levels and payload.class_level not in eligible_levels:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"You are not assigned to Class {payload.class_level}.",
         )
-    if payload.academy_class_id is not None:
-        if payload.academy_class_id not in all_cids:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Selected class is not assigned to you.")
     if payload.kind == "quiz" and not payload.questions:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -237,7 +283,7 @@ def teacher_create_assignment(
         academy_class_id=payload.academy_class_id,
         teacher_id=teacher.id,
         kind=payload.kind,
-        class_level=payload.class_level,
+        class_level=linked_cls.class_level if linked_cls is not None else payload.class_level,
         board=payload.board.strip(),
         subject=payload.subject.strip(),
         chapter=payload.chapter.strip(),
@@ -257,7 +303,9 @@ def teacher_create_assignment(
     db.add(row)
     db.commit()
     db.refresh(row)
-    return _serialize_teacher_assignment(row, 0)
+    cb_map = _assignment_course_batch_map(db, [row])
+    cname, bname = cb_map.get(row.academy_class_id or 0, ("", ""))
+    return _serialize_teacher_assignment(row, 0, course_name=cname, batch_name=bname)
 
 
 @router.put("/teacher/academy/assignments/{assignment_id}", response_model=TeacherAssignmentOut)
@@ -273,7 +321,12 @@ def teacher_update_assignment(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assignment not found.")
     if row.teacher_id not in (None, teacher.id) and (row.academy_class_id not in all_cids):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You cannot edit another teacher's item.")
-    if eligible_levels and payload.class_level not in eligible_levels:
+    linked_cls: AcademyClass | None = None
+    if payload.academy_class_id is not None:
+        if payload.academy_class_id not in all_cids:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Target class not assigned to you.")
+        linked_cls = db.get(AcademyClass, payload.academy_class_id)
+    elif eligible_levels and payload.class_level not in eligible_levels:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Target class not assigned to you.")
     if payload.kind == "quiz" and not payload.questions:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Quiz requires at least one question.")
@@ -282,7 +335,7 @@ def teacher_update_assignment(
     row.academy_class_id = payload.academy_class_id
     row.teacher_id = teacher.id
     row.kind = payload.kind
-    row.class_level = payload.class_level
+    row.class_level = linked_cls.class_level if linked_cls is not None else payload.class_level
     row.board = payload.board.strip()
     row.subject = payload.subject.strip()
     row.chapter = payload.chapter.strip()
@@ -310,7 +363,9 @@ def teacher_update_assignment(
             select(func.count(AcademySubmission.id)).where(AcademySubmission.assignment_id == row.id)
         ).scalar_one()
     )
-    return _serialize_teacher_assignment(row, sub_cnt)
+    cb_map = _assignment_course_batch_map(db, [row])
+    cname, bname = cb_map.get(row.academy_class_id or 0, ("", ""))
+    return _serialize_teacher_assignment(row, sub_cnt, course_name=cname, batch_name=bname)
 
 
 @router.delete("/teacher/academy/assignments/{assignment_id}")
@@ -415,17 +470,28 @@ def teacher_available_live_quizzes(
         select(AcademyAssignment)
         .where(
             AcademyAssignment.kind == "quiz",
-            AcademyAssignment.class_level == cls.class_level,
+            AcademyAssignment.is_published.is_(True),
+            AcademyAssignment.status == "published",
             or_(
-                AcademyAssignment.teacher_id == teacher.id,
                 AcademyAssignment.academy_class_id == cls.id,
-                AcademyAssignment.teacher_id.is_(None),
+                AcademyAssignment.teacher_id == teacher.id,
+                AcademyAssignment.class_level == cls.class_level,
             ),
         )
         .order_by(AcademyAssignment.created_at.desc())
     ).scalars().all()
     valid = [r for r in rows if len(r.questions_json or []) > 0]
-    return [_serialize_teacher_assignment(r, 0) for r in valid]
+    valid.sort(key=lambda r: (0 if r.academy_class_id == cls.id else 1, -int(r.id)))
+    cb_map = _assignment_course_batch_map(db, valid)
+    return [
+        _serialize_teacher_assignment(
+            r,
+            0,
+            course_name=cb_map.get(r.academy_class_id or 0, ("", ""))[0],
+            batch_name=cb_map.get(r.academy_class_id or 0, ("", ""))[1],
+        )
+        for r in valid
+    ]
 
 
 @router.post("/teacher/live/{class_id}/quiz/launch", response_model=LiveQuizStateOut)
@@ -448,14 +514,36 @@ def teacher_launch_live_quiz(
     assign = db.get(AcademyAssignment, payload.assignment_id)
     if assign is None or assign.kind != "quiz":
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Quiz not found.")
-    if assign.class_level != cls.class_level:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Quiz class level does not match live class.")
+    if not bool(assign.is_published) or (assign.status or "").lower() != "published":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Save and mark this quiz as Ready before launching live.",
+        )
+    if (
+        assign.academy_class_id != cls.id
+        and assign.teacher_id != teacher.id
+        and assign.class_level != cls.class_level
+    ):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Quiz class does not match live class.")
     questions = list(assign.questions_json or [])
     if not questions:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Quiz has no questions.")
 
+    existing_active = db.execute(
+        select(AcademyLiveQuiz).where(
+            AcademyLiveQuiz.live_session_id == sess.id,
+            AcademyLiveQuiz.status == "active",
+            AcademyLiveQuiz.assignment_id == assign.id,
+        )
+    ).scalar_one_or_none()
+    if existing_active is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This quiz is already active in this live session.",
+        )
+
     now = datetime.now(timezone.utc)
-    # Close any previously running quiz in this session
+    # Close any different previously active quiz in this session
     for prev in db.execute(
         select(AcademyLiveQuiz).where(AcademyLiveQuiz.live_session_id == sess.id, AcademyLiveQuiz.status == "active")
     ).scalars().all():
@@ -463,6 +551,7 @@ def teacher_launch_live_quiz(
         prev.ended_at = now
         if prev.question_status == "active":
             prev.question_status = "ended"
+        finalize_quiz_mastery_for_participants(db, prev)
 
     q0 = questions[0]
     dur0 = int(payload.time_limit_override_sec or q0.get("time_limit_sec") or assign.time_limit_sec or 30)
@@ -472,6 +561,7 @@ def teacher_launch_live_quiz(
         assignment_id=assign.id,
         teacher_id=teacher.id,
         title=assign.title,
+        topic=(assign.topic or cls.topic or cls.chapter or "").strip(),
         status="active",
         current_question_index=0,
         question_status="active" if payload.auto_start_first else "idle",
@@ -479,6 +569,7 @@ def teacher_launch_live_quiz(
         question_started_at=now if payload.auto_start_first else None,
         question_deadline_at=(now + timedelta(seconds=dur0)) if payload.auto_start_first else None,
         questions_snapshot_json=questions,
+        joined_student_ids_json=[],
     )
     db.add(lq)
     db.commit()
@@ -555,9 +646,64 @@ def teacher_live_quiz_action(
             lq.question_status = "revealed"
         lq.ended_at = now
 
+    if lq.status == "completed":
+        finalize_quiz_mastery_for_participants(db, lq)
+
     db.commit()
     db.refresh(lq)
     return serialize_live_quiz_state(db, lq, role="teacher")
+
+
+@router.post("/student/live/{class_id}/quiz/join", response_model=LiveQuizStateOut)
+def student_join_live_quiz(
+    class_id: int,
+    db: Session = Depends(get_db),
+    student_claims: dict[str, Any] = Depends(require_student),
+) -> LiveQuizStateOut:
+    sid = int(student_claims["student_id"])
+    stu = db.get(Student, sid)
+    cls = db.get(AcademyClass, class_id)
+    if stu is None or cls is None or not cls.is_published:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not eligible for this live class quiz.")
+    if cls.is_course_batch_class or cls.batch_id is not None or cls.course_id is not None:
+        ok, reason, _, _ = verify_student_course_batch_live_access(db, student_id=sid, academy_class=cls)
+        if not ok:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=reason)
+    elif stu.class_level != cls.class_level:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not eligible for this live class quiz.")
+
+    sess = db.execute(
+        select(AcademyLiveSession)
+        .where(AcademyLiveSession.class_id == class_id, AcademyLiveSession.status == "live")
+        .order_by(AcademyLiveSession.id.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    if sess is None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Live session is not active.")
+
+    lq = db.execute(
+        select(AcademyLiveQuiz)
+        .where(AcademyLiveQuiz.live_session_id == sess.id)
+        .order_by(AcademyLiveQuiz.id.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    if lq is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No live quiz found for this session.")
+
+    joined = list(lq.joined_student_ids_json or [])
+    if sid not in joined:
+        joined.append(sid)
+        lq.joined_student_ids_json = joined
+        db.commit()
+        db.refresh(lq)
+
+    return serialize_live_quiz_state(
+        db,
+        lq,
+        role="student",
+        student_id=sid,
+        lang="ta" if getattr(stu, "language_mode", "en") == "ta" else "en",
+    )
 
 
 @router.post("/student/live/{class_id}/quiz/submit", response_model=LiveQuizStateOut)

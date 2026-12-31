@@ -5,6 +5,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.schemas.mastery import QuizMasteryResultOut
+
 
 class TeacherQuizQuestionIn(BaseModel):
     question_en: str = Field(..., min_length=2, max_length=600)
@@ -67,6 +69,8 @@ class TeacherAssignmentOut(BaseModel):
     is_published: bool
     questions_count: int
     questions_json: list[dict[str, Any]] = Field(default_factory=list)
+    course_name: str = ""
+    batch_name: str = ""
     submissions_count: int = 0
     created_at: datetime
 
@@ -100,7 +104,11 @@ class LiveLeaderboardEntryOut(BaseModel):
 
 class LiveQuizStateOut(BaseModel):
     live_quiz_id: int
+    assignment_id: int | None = None
     title: str
+    topic: str = ""
+    course_name: str = ""
+    batch_name: str = ""
     status: str  # active | completed
     total_questions: int
     current_question_index: int
@@ -111,6 +119,8 @@ class LiveQuizStateOut(BaseModel):
     time_limit_sec: int = 30
     seconds_remaining: int = 0
     question_deadline_at: datetime | None = None
+    joined_count: int = 0
+    self_joined: bool = False
     response_count: int = 0
     correct_index: int | None = None
     explanation: str = ""
@@ -121,6 +131,7 @@ class LiveQuizStateOut(BaseModel):
     self_total_score: int = 0
     self_correct_count: int = 0
     leaderboard: list[LiveLeaderboardEntryOut] = Field(default_factory=list)
+    mastery_result: QuizMasteryResultOut | None = None
 
 
 class AttendancePolicyOut(BaseModel):

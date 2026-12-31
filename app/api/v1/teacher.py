@@ -16,7 +16,7 @@ from app.core.security import (
     verify_teacher_credentials,
 )
 from app.db.session import get_db
-from app.models.academy import AcademyClass, AcademyClassEntitlement
+from app.models.academy import AcademyAssignment, AcademyClass, AcademyClassEntitlement
 from app.models.courses import BatchStudentMembership, CourseBatch
 from app.models.teacher import TeacherAccount, TeacherClassAssignment
 from app.schemas.teacher import (
@@ -126,8 +126,35 @@ def _load_assigned_classes(db: Session, teacher: TeacherAccount) -> list[Teacher
         else {}
     )
 
-    return [
-        serialize_scheduled_class(
+    out: list[TeacherAssignedClassOut] = []
+    quiz_rows = list(
+        db.execute(
+            select(AcademyAssignment)
+            .where(
+                AcademyAssignment.kind == "quiz",
+                AcademyAssignment.academy_class_id.in_(class_ids),
+            )
+            .order_by(AcademyAssignment.created_at.desc(), AcademyAssignment.id.desc())
+        )
+        .scalars()
+        .all()
+    )
+    quiz_stats: dict[int, dict[str, Any]] = {}
+    for qz in quiz_rows:
+        cid_val = int(qz.academy_class_id or 0)
+        if not cid_val:
+            continue
+        st_entry = quiz_stats.setdefault(
+            cid_val, {"total": 0, "ready": 0, "draft": 0, "latest_id": qz.id}
+        )
+        st_entry["total"] += 1
+        if bool(qz.is_published) and (qz.status or "").lower() == "published":
+            st_entry["ready"] += 1
+        else:
+            st_entry["draft"] += 1
+
+    for c in rows:
+        item = serialize_scheduled_class(
             c,
             teacher=teacher,
             student_count=(
@@ -136,8 +163,15 @@ def _load_assigned_classes(db: Session, teacher: TeacherAccount) -> list[Teacher
                 else int(ent_counts.get(c.id, 0))
             ),
         )
-        for c in rows
-    ]
+        q_st = quiz_stats.get(c.id)
+        if q_st:
+            item.quiz_count = q_st["total"]
+            item.ready_quiz_count = q_st["ready"]
+            item.draft_quiz_count = q_st["draft"]
+            item.latest_quiz_id = q_st["latest_id"]
+            item.quiz_status_label = "Ready" if q_st["ready"] > 0 else "Draft"
+        out.append(item)
+    return out
 
 
 @router.post(

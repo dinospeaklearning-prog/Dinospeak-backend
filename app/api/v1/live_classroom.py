@@ -325,6 +325,8 @@ def _serialize_session_and_sync(
             student_id=st_id,
             lang=stu_lang,
         ).model_dump(mode="json")
+        if db.new or db.dirty:
+            db.commit()
 
     is_cb, course_name, batch_name, batch_code, assigned_cnt, resolved_cap = _resolve_course_batch_meta(db, cls)
     resolved_label = f"{course_name} — {batch_name}" if is_cb and batch_name else f"Class {cls.class_level}"

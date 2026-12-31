@@ -113,6 +113,11 @@ class TeacherAssignedClassOut(BaseModel):
     course_id: int | None = None
     batch_id: int | None = None
     is_course_batch_class: bool = False
+    quiz_count: int = 0
+    ready_quiz_count: int = 0
+    draft_quiz_count: int = 0
+    quiz_status_label: str = "Not Created"
+    latest_quiz_id: int | None = None
 
 
 class TeacherStatsOut(BaseModel):
